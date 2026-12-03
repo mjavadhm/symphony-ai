@@ -61,6 +61,7 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
 
     val hasPlayer get() = player?.usable == true
     val isPlaying get() = player?.isPlaying == true
+    internal val moodListeningMs get() = player?.activelyPlayedMs ?: 0L
     val currentPlaybackPosition get() = player?.playbackPosition
     val currentSpeed get() = player?.speed ?: RadioPlayer.DEFAULT_SPEED
     val currentPitch get() = player?.pitch ?: RadioPlayer.DEFAULT_PITCH
@@ -109,7 +110,7 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
             queue.currentSongIndex = options.index
             player = nextPlayer?.takeIf {
                 when {
-                    it.id == song.id && it.source == playbackSource -> true
+                    it.id == song.id && it.source == playbackSource && it.moodTag == symphony.moods.playbackTag(song.id) -> true
                     else -> {
                         it.destroy()
                         false
@@ -253,7 +254,12 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
 
     fun jumpTo(index: Int) = play(PlayOptions(index = index))
     fun jumpToPrevious() = jumpTo(queue.currentSongIndex - 1)
-    fun jumpToNext() = play(PlayOptions(index = queue.currentSongIndex + 1), reason = "next")
+    fun jumpToNext() {
+        if (symphony.moods.attached) {
+            stopCurrentSong("next")
+            symphony.moods.requestNext()
+        } else play(PlayOptions(index = queue.currentSongIndex + 1), reason = "next")
+    }
     fun canJumpToPrevious() = queue.hasSongAt(queue.currentSongIndex - 1)
     fun canJumpToNext() = queue.hasSongAt(queue.currentSongIndex + 1)
 

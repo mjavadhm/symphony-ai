@@ -8,6 +8,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.draw.clip
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.*
@@ -33,6 +41,12 @@ object MoodSessionsRoute
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MoodSessionsView(context: ViewContext) {
+    GlassSettingsScaffold(context, "Mood session") { padding -> MoodContent(context, padding) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MoodContent(context: ViewContext, padding: PaddingValues) {
     val service = context.symphony.moods
     val state by service.state.collectAsState()
     val playing by context.symphony.radio.observatory.isPlaying.collectAsState()
@@ -44,83 +58,69 @@ fun MoodSessionsView(context: ViewContext) {
     val run = state.run
     val currentIndex = run?.index ?: 0
     val current = run?.queue?.getOrNull(currentIndex)
-    val listState = rememberLazyListState()
-    LaunchedEffect(profile?.id, run?.id) { if (profile != null) listState.animateScrollToItem(1) }
-
-    GlassSettingsScaffold(context, "Mood Session · Experimental", topBarActions = {
-        if (profile != null) TextButton(onClick = { settings = true }) { Text("Settings") }
-    }) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
-            top = padding.calculateTopPadding() + 16.dp, bottom = padding.calculateBottomPadding() + 24.dp,
-            start = 16.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    var showHistory by rememberSaveable(run?.id) { mutableStateOf(false) }
+    var showProfiles by rememberSaveable { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    Surface(Modifier.fillMaxSize().padding(padding), color = MaterialTheme.colorScheme.surface) {
+        LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
             item {
-                Text("Find what fits right now", style = MaterialTheme.typography.headlineSmall)
-                Text("Choose a few songs. Your reactions shape what comes next. Uses analyzed music on this device; no AI provider needed.")
-                Button(enabled = !state.busy, onClick = { picker = true }) { Text("New mood") }
-                if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (state.message.isNotBlank()) Text(state.message, style = MaterialTheme.typography.bodyMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(profile?.name ?: "Mood session", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    if (profile != null) Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Session options") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text("New mood") }, { menu = false; picker = true })
+                            DropdownMenuItem({ Text("Settings") }, { menu = false; settings = true })
+                            DropdownMenuItem({ Text(if (profile.saved) "Rename" else "Save mood") }, { menu = false; naming = profile })
+                            DropdownMenuItem({ Text("Fresh queue") }, { menu = false; service.resume(profile.id, fresh = true) })
+                            if (state.attached) DropdownMenuItem({ Text("Normal playback") }, { menu = false; service.normalPlayback() })
+                        }
+                    }
+                }
+                if (profile == null) {
+                    Text("Choose songs to start your mood.", Modifier.padding(vertical = 8.dp))
+                    Button(onClick = { picker = true }, enabled = !state.busy) { Text("Choose songs") }
+                }
+                if (state.message.isNotBlank()) Text(state.message)
             }
             if (profile != null && run != null) {
-                item {
-                    HorizontalDivider()
-                    ReadableText(profile.name, style = MaterialTheme.typography.titleLarge)
-                    Text(if (state.attached) "Current session · changes are saved automatically" else "Session saved on this device")
+                if (current != null) item {
+                    MoodTrackRow(context, current.track, if (current.trial) "Trying a different mood" else "Current song")
+                    MoodReactionButtons(context, profile, current.track)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { naming = profile }) { Text(if (profile.saved) "Rename" else "Save mood") }
-                        TextButton(enabled = !state.busy, onClick = { service.resume(profile.id, fresh = true) }) { Text("Start fresh") }
-                        if (state.attached) TextButton(onClick = service::normalPlayback) { Text("Normal playback") }
+                        Button(onClick = {
+                            if (state.attached) context.symphony.radio.shorty.playPause() else service.resume(profile.id)
+                        }) { Text(if (state.attached && playing) "Pause" else "Continue") }
+                        TextButton(enabled = state.attached, onClick = { context.symphony.radio.shorty.skip() }) { Text("Next") }
+                        TextButton(onClick = { context.navController.navigate(NowPlayingViewRoute) }) { Text("Open player") }
                     }
                 }
-                if (current != null) item {
-                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Current song", style = MaterialTheme.typography.labelLarge)
-                        ReadableText(current.track.title, style = MaterialTheme.typography.titleMedium)
-                        ReadableText(current.track.artists.joinToString(), style = MaterialTheme.typography.bodySmall)
-                        MoodReactionButtons(context, profile, current.track)
-                        FlowRow {
-                            Button(onClick = {
-                                if (state.attached) context.symphony.radio.shorty.playPause() else service.resume(profile.id)
-                            }) { Text(if (state.attached && playing) "Pause" else "Continue") }
-                            TextButton(enabled = state.attached, onClick = { context.symphony.radio.shorty.skip() }) { Text("Next") }
-                            TextButton(onClick = { context.navController.navigate(NowPlayingViewRoute) }) { Text("Open player") }
-                        }
-                    } }
+                if (run.index + 1 < run.queue.size) item {
+                    Text("Up next", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
                 }
-                item {
-                    Text("Reactions also tune your general recommendations. “Not now” records your opinion without skipping. Shuffle and repeat are unavailable while this mood controls playback.",
-                        style = MaterialTheme.typography.bodySmall)
-                    Text("Up next", style = MaterialTheme.typography.titleMedium)
-                }
-                items(run.queue.drop(currentIndex + 1), key = { "queue:${it.id}" }) { entry ->
-                    ListItem(headlineContent = { ReadableText(entry.track.title) },
-                        supportingContent = { Text(when (entry.kind) { "seed" -> "Your starting choice"; "manual" -> "Added by you"; else -> "Suggested for this mood" }) })
-                }
-                if (state.exhausted) item {
-                    Text("No more matching songs in this run. Start fresh for a new queue with the same learned mood.")
+                items(run.queue.drop(currentIndex + 1), key = { it.id }) { entry ->
+                    MoodTrackRow(context, entry.track, if (entry.trial) "Trying a different mood" else null)
                 }
                 val visits = state.visits.filter { it.runId == run.id }.asReversed()
-                if (visits.isNotEmpty()) item { Text("Recently played · you can still react after skipping", style = MaterialTheme.typography.titleMedium) }
-                items(visits, key = { "visit:${it.id}" }) { visit ->
-                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                        ReadableText(visit.track.title, style = MaterialTheme.typography.titleSmall)
-                        ReadableText(visit.track.artists.joinToString(), style = MaterialTheme.typography.bodySmall)
-                        MoodReactionButtons(context, profile, visit.track)
-                    } }
+                if (visits.isNotEmpty()) item {
+                    MoodSection("Recently played", showHistory) { showHistory = !showHistory }
+                }
+                if (showHistory) items(visits, key = { "visit:${it.id}" }) { visit ->
+                    MoodTrackRow(context, visit.track)
+                    MoodReactionButtons(context, profile, visit.track)
                 }
             }
-            item { HorizontalDivider(); Text("Your moods", style = MaterialTheme.typography.titleLarge) }
-            if (state.profiles.isEmpty()) item { Text("Your latest session is kept automatically. Save a name when you find a mood you want to return to.") }
-            items(state.profiles, key = { "profile:${it.id}" }) { saved ->
-                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                    ReadableText(saved.name, style = MaterialTheme.typography.titleMedium)
-                    Text(if (saved.saved) "Saved mood" else "Recent session", style = MaterialTheme.typography.bodySmall)
-                    FlowRow {
-                        TextButton(enabled = !state.busy, onClick = { service.resume(saved.id) }) { Text("Continue") }
-                        TextButton(enabled = !state.busy, onClick = { service.resume(saved.id, fresh = true) }) { Text("Fresh queue") }
-                        TextButton(enabled = !state.busy, onClick = { naming = saved }) { Text(if (saved.saved) "Rename" else "Save") }
-                        TextButton(enabled = !state.busy, onClick = { deleting = saved }) { Text("Delete") }
-                    }
-                } }
+            if (state.profiles.isNotEmpty()) item {
+                MoodSection("Your moods", showProfiles) { showProfiles = !showProfiles }
+            }
+            if (showProfiles) items(state.profiles, key = { it.id }) { saved ->
+                Text(saved.name, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                FlowRow {
+                    TextButton(onClick = { service.resume(saved.id) }) { Text("Continue") }
+                    TextButton(onClick = { service.resume(saved.id, fresh = true) }) { Text("Fresh queue") }
+                    TextButton(onClick = { naming = saved }) { Text(if (saved.saved) "Rename" else "Save") }
+                    TextButton(onClick = { deleting = saved }) { Text("Delete") }
+                }
             }
         }
     }
@@ -142,6 +142,33 @@ fun MoodSessionsView(context: ViewContext) {
 }
 
 @Composable
+private fun MoodSection(title: String, expanded: Boolean, toggle: () -> Unit) {
+    HorizontalDivider()
+    Row(Modifier.fillMaxWidth().clickable(onClick = toggle).padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            if (expanded) "Collapse" else "Expand")
+    }
+}
+
+@Composable
+private fun MoodTrackRow(context: ViewContext, track: MoodTrackRef, label: String? = null) {
+    val song = context.symphony.moods.song(track)
+    ListItem(
+        headlineContent = { Text(track.title, style = MaterialTheme.typography.titleMedium) },
+        overlineContent = if (label != null) { { Text(label) } } else null,
+        supportingContent = { Text(track.artists.joinToString()) },
+        leadingContent = {
+            AsyncImage(model = song?.createArtworkImageRequest(context.symphony)?.build(),
+                contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.small))
+        },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+    )
+}
+
+@Composable
 fun MoodPlayerReactions(context: ViewContext, songId: String) {
     val state by context.symphony.moods.state.collectAsState()
     val profile = state.profile ?: return
@@ -149,6 +176,7 @@ fun MoodPlayerReactions(context: ViewContext, songId: String) {
     val tag = context.symphony.moods.playbackTag(songId) ?: return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         TextButton(onClick = { context.navController.navigate(MoodSessionsRoute) }) { Text("Mood session · ${profile.name}") }
+        if (tag.trial) Text("Trying a different mood")
         MoodReactionButtons(context, profile, tag.track)
     }
 }
@@ -192,41 +220,61 @@ private fun MoodSeedPicker(context: ViewContext, dismiss: () -> Unit, start: (Li
     val indexing by context.symphony.semanticSearch.indexingState.collectAsState()
     var query by remember { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var rows by remember { mutableStateOf<List<Pair<Song, Boolean>>>(emptyList()) }
-    LaunchedEffect(query, allIds, indexing.isActive) {
-        rows = withContext(Dispatchers.IO) {
+    var ordered by rememberSaveable { mutableStateOf(false) }
+    val rows by produceState<List<Song>>(emptyList(), allIds, query) {
+        value = withContext(Dispatchers.Default) {
             context.symphony.groove.song.get(allIds).filter { song ->
                 query.isBlank() || song.title.contains(query, true) || song.artists.any { it.contains(query, true) }
-            }.sortedBy { it.title.lowercase() }.take(40).map { song -> song to
-                (context.symphony.semanticSearch.getMoodEmbedding(song.path, song.title, song.artists.joinToString(), song.duration) != null)
+            }.sortedBy { it.title.lowercase() }
+        }
+    }
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp)) {
+                Text("Starting songs", style = MaterialTheme.typography.headlineSmall)
+                Row {
+                    FilterChip(!ordered, { ordered = false }, { Text("Library") })
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(ordered, { ordered = true }, { Text("Selected (${selected.size})") })
+                }
+                if (!ordered) {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search songs or artists") }, singleLine = true)
+                    TextButton(onClick = { dismiss(); context.navController.navigate(IndexSongsSettingsRoute) }) { Text("Analyze songs") }
+                }
+                key(ordered) {
+                    LazyColumn(Modifier.weight(1f)) {
+                        if (ordered) items(selected.size, key = { selected[it] }) { index ->
+                            val id = selected[index]
+                            val song = context.symphony.groove.song.get(id)
+                            ListItem(headlineContent = { Text("${index + 1}. ${song?.title.orEmpty()}") },
+                                supportingContent = { Text(song?.artists?.joinToString().orEmpty()) },
+                                trailingContent = { Row {
+                                    IconButton(enabled = index > 0, onClick = {
+                                        selected = selected.toMutableList().apply { add(index - 1, removeAt(index)) }
+                                    }) { Icon(Icons.Filled.ExpandLess, "Move up") }
+                                    TextButton(onClick = { selected = selected - id }) { Text("Remove") }
+                                } })
+                        } else items(rows, key = { it.id }) { song ->
+                            val indexed by produceState(false, song, indexing.isActive) {
+                                value = withContext(Dispatchers.IO) {
+                                    context.symphony.semanticSearch.getMoodEmbedding(song.path, song.title,
+                                        song.artists.joinToString(), song.duration) != null
+                                }
+                            }
+                            val checked = song.id in selected
+                            ListItem(modifier = Modifier.clickable(enabled = indexed || checked) {
+                                selected = if (checked) selected - song.id else selected + song.id
+                            }, headlineContent = { Text(song.title) }, supportingContent = {
+                                Text(if (indexed) song.artists.joinToString() else "Not analyzed yet")
+                            }, leadingContent = { Checkbox(checked, null, enabled = indexed || checked) })
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = dismiss) { Text("Cancel") }
+                    Button(enabled = selected.isNotEmpty(), onClick = { start(selected) }) { Text("Start mood") }
+                }
             }
         }
     }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Choose 1–5 starting songs") }, text = {
-        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-            Text("Three is a good start. These songs play first, in the order below.")
-            selected.forEachIndexed { index, id -> context.symphony.groove.song.get(id)?.let { song ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ReadableText("${index + 1}. ${song.title}", Modifier.weight(1f))
-                    TextButton(enabled = index > 0, onClick = {
-                        selected = selected.toMutableList().apply { add(index - 1, removeAt(index)) }
-                    }) { Text("↑") }
-                    TextButton(onClick = { selected = selected - id }) { Text("×") }
-                }
-            } }
-            OutlinedTextField(query, { query = it }, label = { Text("Search your library") }, singleLine = true)
-            TextButton(onClick = { dismiss(); context.navController.navigate(IndexSongsSettingsRoute) }) { Text("Analyze songs first") }
-            LazyColumn(Modifier.height(240.dp)) {
-                items(rows, key = { it.first.id }) { (song, indexed) ->
-                    ListItem(headlineContent = { ReadableText(song.title) }, supportingContent = {
-                        Text(if (indexed) song.artists.joinToString() else "Not analyzed yet")
-                    }, leadingContent = {
-                        Checkbox(checked = song.id in selected, enabled = indexed && (selected.size < 5 || song.id in selected),
-                            onCheckedChange = { checked -> selected = if (checked) selected + song.id else selected - song.id })
-                    })
-                }
-            }
-        }
-    }, confirmButton = { TextButton(enabled = selected.isNotEmpty(), onClick = { start(selected) }) { Text("Start mood") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
 }

@@ -94,7 +94,24 @@ object MoodRecommender {
         if (norm < 0.00001f || !norm.isFinite()) return null
         return FloatArray(DIM) { vector[it] / norm }
     }
-    private fun cosine(a: FloatArray, b: FloatArray) = a.indices.sumOf { (a[it] * b[it]).toDouble() }.toFloat()
+    internal fun cosine(a: FloatArray, b: FloatArray) = a.indices.sumOf { (a[it] * b[it]).toDouble() }.toFloat()
+
+    /** Farthest-first traversal covers distinct seed neighborhoods with bounded retrieval. */
+    internal fun diverse(points: List<MoodPoint>, limit: Int = 5): List<FloatArray> {
+        if (points.size <= limit) return points.map { it.vector }
+        val remaining = points.toMutableList()
+        val chosen = mutableListOf(remaining.removeAt(0).vector)
+        val similarities = mutableMapOf<String, Float>()
+        while (chosen.size < limit) {
+            for (point in remaining) {
+                similarities[point.key] = maxOf(similarities[point.key] ?: -1f, cosine(point.vector, chosen.last()))
+            }
+            val next = remaining.minBy { similarities.getValue(it.key) }
+            chosen.add(next.vector)
+            remaining.remove(next)
+        }
+        return chosen
+    }
 
     fun score(vector: FloatArray, points: List<MoodPoint>): Float {
         val positive = points.filter { it.weight > 0 }

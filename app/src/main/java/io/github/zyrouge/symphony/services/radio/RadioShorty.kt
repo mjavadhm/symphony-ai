@@ -49,7 +49,7 @@ class RadioShorty(private val symphony: Symphony) {
             }
 
             symphony.moods.attached -> {
-                symphony.moods.requestNext()
+                symphony.radio.jumpToNext()
                 true
             }
 

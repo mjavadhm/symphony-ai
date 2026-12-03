@@ -36,6 +36,7 @@ data class MoodQueueEntry(
     val track: MoodTrackRef,
     val kind: String = "generated", // seed / manual / generated
     val discovery: Boolean = false,
+    val trial: Boolean = false,
 )
 
 @Serializable
@@ -47,6 +48,8 @@ data class MoodRun(
     val positionMs: Long = 0,
     val playedKeys: Set<String> = emptySet(),
     val discoveryHistory: List<Boolean> = emptyList(),
+    val heardTrials: Set<String> = emptySet(),
+    val unavailableTrialRequest: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
@@ -61,6 +64,8 @@ data class MoodVisit(
     val reason: String,
     val signal: Float,
     val endedAt: Long = System.currentTimeMillis(),
+    val generated: Boolean = false,
+    val trial: Boolean = false,
 )
 
 data class MoodLocalTrack(
@@ -69,7 +74,7 @@ data class MoodLocalTrack(
 )
 
 data class MoodPlaybackTag(val profileId: String, val runId: String, val track: MoodTrackRef,
-                           val generated: Boolean, val discovery: Boolean)
+                           val generated: Boolean, val discovery: Boolean, val trial: Boolean = false)
 
 /** File aliases take priority; ambiguous metadata is never attached to a different recording. */
 class MoodCatalog(private val tracks: List<MoodLocalTrack>) {

@@ -1,7 +1,7 @@
 # Mood Session (experimental)
 
-Discovery → **Mood Session · Experimental** opens a local, adaptive listening session.
-Choose and order 1–5 analyzed library songs (three recommended). All selected songs
+Discovery opens the local mood session directly. The floating chat button is on For You.
+Choose and order any number of analyzed library songs (at least one). All selected songs
 play first. The generated tail keeps up to five suggestions ahead; explicit/manual
 queue entries and the current track are preserved when feedback changes the tail.
 
@@ -14,6 +14,11 @@ queue entries and the current track are preserved when feedback changes the tail
 - A negative reaction records the opinion without skipping the current track.
 - Initial choices have weight 0.6, direct reactions ±1. Behavior is weak and capped
   at +0.25 / −0.1; repeated visits are averaged, never summed without limit.
+- Three consecutive early Next actions on suggestions try a different direction. The session
+  looks for an analyzed favorite, a liked track, or one heard substantially at least twice.
+  If needed it searches for an unfamiliar neighbor of one of these tracks. Pinned entries
+  stay in place. Liking the trial or hearing min(30 seconds, half the song) makes it the
+  main reference for this run. Rejecting it requests a different trial in the next open slot.
 - Normal playback exits the mode while keeping the queue and playback position.
   Ordinary shuffle/repeat/flow ordering is unavailable while a mood owns the queue.
   Radio/Autoplay recommendation algorithms have not been changed.
@@ -40,7 +45,7 @@ section-specific recommendations are explicitly deferred.
   Familiar means at least min(30 seconds, half the track) heard in that window.
   Cohort quota uses a rolling ten suggestions with fallback if a cohort is scarce.
 - The session profile does not decay with wall-clock age. Historical listening is
-  used for familiarity, not to import unrelated tastes into this session.
+  used for familiarity and for selecting a trusted track when testing a different direction.
 - SQLite/Room database `mood_sessions` is separate from the app's main database,
   with no destructive-migration fallback. Profiles, runs, reactions and visit IDs
   persist locally. URI/path plus unique metadata matching survive song-ID rescans;

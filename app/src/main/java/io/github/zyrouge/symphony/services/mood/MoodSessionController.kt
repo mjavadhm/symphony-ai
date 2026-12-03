@@ -37,6 +37,7 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
     private val mutex = Mutex()
     private val revision = AtomicLong()
     private val ownershipRevision = AtomicLong()
+    private var waitingToAdvance: Long? = null
     private val playIntentRevision = AtomicLong()
     private val prefs = symphony.applicationContext.getSharedPreferences("mood_playback", 0)
     private val mutableState = MutableStateFlow(MoodSessionState())
@@ -112,7 +113,7 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
         val ownerToken = ownershipRevision.incrementAndGet()
         revision.incrementAndGet()
         command {
-            require(seedIds.distinct().size in 1..5) { "Choose 1–5 different songs" }
+            require(seedIds.isNotEmpty()) { "Choose at least one starting song" }
             val songs = seedIds.distinct().map { symphony.groove.song.get(it) ?: error("A selected song is unavailable") }
             io { require(songs.all { embedding(it) != null }) { "Analyze every selected song first in AI indexing settings" } }
             if (ownerToken != ownershipRevision.get()) return@command
@@ -227,6 +228,7 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
     fun leavePlayback() {
         ownershipRevision.incrementAndGet()
         revision.incrementAndGet()
+        cancelPendingAdvance()
         if (!attached) return
         snapshot()
         attached = false
@@ -243,7 +245,10 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
         if (radio.queue.hasSongAt(options.index)) radio.play(options, reason = "stop")
     }
 
-    fun cancelPendingAdvance() { if (attached) playIntentRevision.incrementAndGet() }
+    fun cancelPendingAdvance() {
+        waitingToAdvance = null
+        if (attached) playIntentRevision.incrementAndGet()
+    }
 
     fun prepareShutdown() { shuttingDown = true }
 
@@ -253,13 +258,13 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
         val run = state.value.run ?: return null
         val entry = run.queue.getOrNull(symphony.radio.queue.currentSongIndex)?.takeIf { song(it.track)?.id == songId }
             ?: run.queue.firstOrNull { song(it.track)?.id == songId } ?: return null
-        return MoodPlaybackTag(profile.id, run.id, entry.track, entry.kind == "generated", entry.discovery)
+        return MoodPlaybackTag(profile.id, run.id, entry.track, entry.kind == "generated", entry.discovery, entry.trial)
     }
 
     fun recordVisit(tag: MoodPlaybackTag, id: String, listenedMs: Long, coveredMs: Long, reason: String) {
         if (attached && state.value.run?.id == tag.runId) revision.incrementAndGet()
         val visit = MoodVisit(id, tag.profileId, tag.runId, tag.track, listenedMs, coveredMs, reason,
-            MoodEvidence.signal(tag.track.durationMs, listenedMs, coveredMs, reason))
+            MoodEvidence.signal(tag.track.durationMs, listenedMs, coveredMs, reason), generated = tag.generated, trial = tag.trial)
         command {
             val exists = io { dao.profile(tag.profileId) != null }
             if (!exists) return@command
@@ -285,25 +290,47 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
     fun requestNext() {
         if (!attached) return
         val playToken = playIntentRevision.incrementAndGet()
-        revision.incrementAndGet()
-        command { if (attached) { snapshot(); refill(replace = false, advance = true, playToken = playToken) } }
+        val runId = state.value.run?.id
+        val owner = ownershipRevision.get()
+        waitingToAdvance = playToken
+        val requestRevision = revision.incrementAndGet()
+        command {
+            if (attached && owner == ownershipRevision.get() && state.value.run?.id == runId &&
+                revision.get() == requestRevision && waitingToAdvance == playToken) {
+                snapshot()
+                val run = state.value.run ?: return@command
+                val profile = state.value.profile ?: return@command
+                val direction = MoodDirection.evaluate(run, profile, state.value.visits)
+                val next = run.queue.getOrNull(run.index + 1)
+                if (next != null && direction.request == null && !next.trial &&
+                    run.queue.getOrNull(run.index)?.trial != true) {
+                    waitingToAdvance = null
+                    symphony.radio.play(Radio.PlayOptions(run.index + 1), reason = "next")
+                    snapshot()
+                    save()
+                    refill(replace = true)
+                } else refill(replace = false, advance = true, playToken = playToken)
+            }
+        }
     }
 
     private fun snapshot() {
         if (!attached) return
         val profile = state.value.profile ?: return
         val run = state.value.run ?: return
-        val previous = run.queue.toMutableList()
+        val previous = run.queue.groupBy { song(it.track)?.id }.mapValues { ArrayDeque(it.value) }
         val refs = known(profile, state.value.visits, run)
         val actualIndex = symphony.radio.queue.currentSongIndex
         val entries = symphony.radio.queue.currentQueue.mapIndexedNotNull { index, id ->
             val song = symphony.groove.song.get(id) ?: return@mapIndexedNotNull null
-            val i = previous.indexOfFirst { this.song(it.track)?.id == id }
-            index to if (i >= 0) previous.removeAt(i) else MoodQueueEntry(track = reference(song, refs), kind = "manual")
+            index to (previous[id]?.removeFirstOrNull() ?: MoodQueueEntry(track = reference(song, refs), kind = "manual"))
         }
         val index = entries.indexOfFirst { it.first == actualIndex }.takeIf { it >= 0 }
             ?: entries.count { it.first < actualIndex }.coerceAtMost((entries.size - 1).coerceAtLeast(0))
-        mutableState.update { it.copy(run = run.copy(queue = entries.map { it.second }, index = index,
+        val current = entries.getOrNull(index)?.second
+        val heardTrials = if (current?.trial == true && MoodDirection.heard(current.track, symphony.radio.moodListeningMs))
+            run.heardTrials + current.track.key else run.heardTrials
+        mutableState.update { it.copy(run = run.copy(heardTrials = heardTrials, queue = entries.map { it.second }, index = index,
             positionMs = symphony.radio.currentPlaybackPosition?.played
                 ?: if (entries.getOrNull(index)?.second?.id == run.queue.getOrNull(run.index)?.id) run.positionMs else 0)) }
     }
@@ -324,56 +351,109 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
         val knownById = allKnown.mapNotNull { ref -> catalog.resolve(ref)?.id?.let { it to ref } }.toMap()
         val behavior = state.value.visits.groupBy { it.track.key }.mapValues { (_, rows) -> rows.map { it.signal } }
         val rejected = profile.reactions.values.filter { it.value < 0 }.map { it.track.key }.toSet()
-        val points = io { allKnown.mapNotNull { ref ->
-            val weight = MoodEvidence.effective(profile.reactions[ref.key]?.value, profile.seeds.any { it.key == ref.key }, behavior[ref.key].orEmpty())
-            val vector = catalog.resolve(ref)?.id?.let(byId::get)?.let(::embedding)
-            if (weight == 0f || vector == null) null else MoodPoint(ref.key, vector, weight)
+        val seedKeys = profile.seeds.mapTo(hashSetOf()) { it.key }
+        val direction = MoodDirection.evaluate(run, profile, state.value.visits)
+        val evidence = io { allKnown.mapNotNull { ref ->
+            val weight = MoodEvidence.effective(profile.reactions[ref.key]?.value, ref.key in seedKeys, behavior[ref.key].orEmpty())
+            val activeWeight = if (direction.anchor?.key == ref.key) 1f else weight
+            if (activeWeight == 0f) return@mapNotNull null
+            catalog.resolve(ref)?.id?.let(byId::get)?.let(::embedding)?.let { MoodPoint(ref.key, it, activeWeight) }
         } }
+        val otherPositive = evidence.filter { it.key != direction.anchor?.key && it.weight > 0 }
+            .sumOf { it.weight.toDouble() }.toFloat()
+        val points = if (direction.anchor == null) evidence else evidence.map {
+            if (it.key != direction.anchor.key && it.weight > 0) it.copy(weight = it.weight / maxOf(1f, 4f * otherPositive)) else it
+        }
         val current = run.queue.take(run.index + 1)
         val pending = run.queue.drop(run.index + 1)
         val pinned = pending.filter { it.kind != "generated" }
-        val existingGenerated = if (replace) emptyList() else pending.filter { it.kind == "generated" }
+        val pendingTrial = pending.firstOrNull { it.trial && it.track.key !in rejected }
+        val replaceTail = replace || direction.request != null || pending.any { it.trial } ||
+            (advance && current.lastOrNull()?.trial == true)
+        val existingGenerated = if (replaceTail) emptyList() else pending.filter { it.kind == "generated" }
         val excluded = run.playedKeys + current.map { it.track.key } + pinned.map { it.track.key } + existingGenerated.map { it.track.key }
-        val picks = io {
+        val generated = io {
             val positive = points.filter { it.weight > 0 }
-            val probes = profile.seeds.mapNotNull { ref -> points.firstOrNull { it.key == ref.key && it.weight > 0 }?.vector }.toMutableList()
-            if (positive.isNotEmpty()) MoodRecommender.normalized(FloatArray(MoodRecommender.DIM) { i ->
+            val anchor = positive.firstOrNull { it.key == direction.anchor?.key }
+            val probes = MoodRecommender.diverse(if (anchor != null) listOf(anchor) else positive.filter { it.key in seedKeys }).toMutableList()
+            val center = if (positive.isEmpty()) null else MoodRecommender.normalized(FloatArray(MoodRecommender.DIM) { i ->
                 positive.sumOf { (it.vector[i] * it.weight).toDouble() }.toFloat()
-            })?.let { probes.add(it) }
+            })
+            if (center != null) probes.add(0, center)
             val tracks = probes.flatMap { symphony.semanticSearch.searchByVector(it, 200) }.distinctBy { it.filePath }.take(1000)
             val history = symphony.database.playbackHistory.getHistorySince(System.currentTimeMillis() - profile.familiarDays * 86_400_000L)
             val familiar = history.filter { it.durationPlayed >= minOf(30_000L, it.songDurationMs / 2) && it.songDurationMs > 0 }
+            val candidateRefs = knownById.toMutableMap()
             val candidates = tracks.mapNotNull { track ->
                 val path = track.filePath ?: return@mapNotNull null
                 val local = byPath[path]?.singleOrNull() ?: localSongs.filter {
                     it.title.equals(track.title, true) && it.artists.joinToString().equals(track.artist, true) &&
                         kotlin.math.abs(it.duration - track.durationSeconds * 1000L) <= 3000
                 }.singleOrNull() ?: return@mapNotNull null
-                val ref = knownById[local.id] ?: MoodTrackRef(uri = local.uri.toString(), path = local.path,
-                    title = local.title, artists = local.artists.toList().sorted(), album = local.album.orEmpty(), durationMs = local.duration)
+                val ref = candidateRefs.getOrPut(local.id) { MoodTrackRef(uri = local.uri.toString(), path = local.path,
+                    title = local.title, artists = local.artists.toList().sorted(), album = local.album.orEmpty(), durationMs = local.duration) }
                 val vector = track.meanEmbedding ?: return@mapNotNull null
                 val heard = familiar.any { it.songId == local.id || (it.title == local.title && it.artist == local.artists.joinToString() && kotlin.math.abs(it.songDurationMs - local.duration) <= 3000) }
                 MoodCandidate(ref, vector, heard)
             }
-            MoodRecommender.pick(points, candidates, excluded, rejected, profile.discovery,
-                run.discoveryHistory + existingGenerated.map { it.discovery }, (5 - existingGenerated.size).coerceAtLeast(0))
+            val trial = if (direction.request == null) null else pendingTrial ?: selectTrial(
+                localSongs, candidateRefs, excluded + rejected + pending.map { it.track.key }, center,
+                run.queue.filter { it.trial }.mapNotNull { known -> byId[catalog.resolve(known.track)?.id]?.let(::embedding) },
+                familiar.mapTo(hashSetOf()) { it.songId })
+            val picks = MoodRecommender.pick(points, candidates, excluded + listOfNotNull(trial?.track?.key), rejected,
+                profile.discovery, run.discoveryHistory + existingGenerated.map { it.discovery } + listOfNotNull(trial?.discovery),
+                (5 - existingGenerated.size - if (trial != null) 1 else 0).coerceAtLeast(0))
+            existingGenerated + listOfNotNull(trial) + picks.map { MoodQueueEntry(track = it.track, discovery = it.discovery) }
         }
         if (!attached || token != revision.get() || state.value.run?.id != run.id) return
-        val generated = existingGenerated + picks.map { MoodQueueEntry(track = it.track, discovery = it.discovery) }
-        val queue = if (replace) MoodQueuePolicy.replaceTail(run.queue, run.index, generated) else run.queue + generated.drop(existingGenerated.size)
+        val queue = if (replaceTail) MoodQueuePolicy.replaceTail(run.queue, run.index, generated) else run.queue + generated.drop(existingGenerated.size)
         val playable = MoodQueuePolicy.align(queue, run.queue.getOrNull(run.index)?.id) { song(it)?.id }
-        val updated = run.copy(queue = playable.entries, index = playable.index)
+        val updated = run.copy(queue = playable.entries, index = playable.index,
+            unavailableTrialRequest = if (direction.request != null && generated.none { it.trial }) direction.request else run.unavailableTrialRequest)
         val exhausted = playable.advanceIndex >= playable.entries.size
         mutableState.update { it.copy(run = updated, exhausted = exhausted,
             message = if (points.none { point -> point.weight > 0 }) "No available positive references. Analyze songs or create a new mood."
                 else if (exhausted) "No more matching songs in this run. Start fresh to hear this mood again." else "") }
         changeQueue { symphony.radio.queue.replaceMoodQueue(playable.songIds, playable.index) }
         save()
-        if (advance && playToken == playIntentRevision.get()) {
+        if ((advance || waitingToAdvance == playToken) && playToken == playIntentRevision.get() &&
+            attached && revision.get() == token && state.value.run?.id == run.id) {
+            waitingToAdvance = null
             val startAt = playable.advanceIndex
             if (symphony.radio.queue.hasSongAt(startAt)) symphony.radio.play(Radio.PlayOptions(startAt), reason = "next")
             else symphony.radio.pauseInstant()
         }
+    }
+
+    /** Run only when the skip sequence requests an experiment. Search personal favorites across the library. */
+    private suspend fun selectTrial(songs: List<Song>, knownById: Map<String, MoodTrackRef>,
+        excluded: Set<String>, center: FloatArray?, previousTrials: List<FloatArray>, familiar: Set<String>): MoodQueueEntry? {
+        val votes = globalFeedback(symphony.database.mixFeedback.getAll()).associateBy { it.songId }
+        val repeatCounts = symphony.database.playbackHistory.getAllHistory().asSequence()
+            .filter { it.songDurationMs > 0 && it.durationPlayed >= minOf(30_000L, it.songDurationMs / 2) }
+            .groupingBy { it.songId }.eachCount()
+        val favorites = symphony.groove.playlist.favorites.value.toHashSet()
+        val trusted = songs.filter { song -> votes[song.id]?.liked != false &&
+            (song.id in favorites || votes[song.id]?.liked == true || (repeatCounts[song.id] ?: 0) >= 2) }
+        val avoid = previousTrials + listOfNotNull(center)
+        fun similarity(v: FloatArray) = avoid.maxOfOrNull { MoodRecommender.cosine(v, it) } ?: 0f
+        fun eligible(song: Song) = knownById[song.id]?.key !in excluded && votes[song.id]?.liked != false
+        fun entry(song: Song) = MoodQueueEntry(track = knownById[song.id] ?: reference(song),
+            discovery = song.id !in familiar, trial = true)
+        val trustedVectors = trusted.mapNotNull { song -> embedding(song)?.let { song to it } }
+            .sortedBy { similarity(it.second) }
+        trustedVectors.firstOrNull { (song, vector) -> eligible(song) && similarity(vector) < 0.95f }
+            ?.let { return entry(it.first) }
+        val byPath = songs.associateBy { it.path }
+        for ((_, vector) in trustedVectors.take(5)) {
+            for (hit in symphony.semanticSearch.searchByVector(vector, 100)) {
+                val song = byPath[hit.filePath] ?: continue
+                val candidate = hit.meanEmbedding?.let(MoodRecommender::normalized) ?: continue
+                if (song.id !in familiar && eligible(song) && similarity(candidate) < 0.95f &&
+                    MoodRecommender.cosine(vector, candidate) >= 0.5f) return entry(song)
+            }
+        }
+        return null
     }
 
     suspend fun globalFeedback(base: List<MixFeedback>): List<MixFeedback> = io {
@@ -401,11 +481,26 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
         }
         unsubscribe = symphony.radio.onUpdate.subscribe { event ->
             if (attached && !changingQueue && (event is Radio.Events.Queue || event is Radio.Events.Player.Paused || event is Radio.Events.Player.Seeked)) {
-                if (event is Radio.Events.Queue) revision.incrementAndGet()
+                if (event is Radio.Events.Queue) {
+                    revision.incrementAndGet()
+                    cancelPendingAdvance()
+                }
                 command { if (attached) { snapshot(); save() } }
             }
         }
-        checkpointJob = scope.launch { while (isActive) { delay(5000); if (attached) command { if (attached) { snapshot(); save() } } } }
+        checkpointJob = scope.launch {
+            while (isActive) {
+                delay(5000)
+                if (attached) command {
+                    if (attached) {
+                        val heard = state.value.run?.heardTrials
+                        snapshot()
+                        save()
+                        if (heard != state.value.run?.heardTrials) refill(replace = true)
+                    }
+                }
+            }
+        }
     }
     override fun onSymphonyActivityPause() { if (attached) command { snapshot(); save() } }
     override fun onSymphonyDestroy() {

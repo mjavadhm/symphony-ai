@@ -30,6 +30,8 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Folder
@@ -215,6 +217,14 @@ fun HomeView(context: ViewContext) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
+            floatingActionButton = {
+                if (currentTab == HomePage.ForYou && context.symphony.llm.isConfigured &&
+                    context.symphony.llm.usageMode != io.github.zyrouge.symphony.services.llm.LlmClient.UsageMode.Off) {
+                    FloatingActionButton(onClick = { context.navController.navigate(DiscoverChatRoute()) }) {
+                        Icon(Icons.Filled.Chat, contentDescription = "Chat with AI")
+                    }
+                }
+            },
             topBar = {
                 HomeTelegramTopBar(
                     context = context,
