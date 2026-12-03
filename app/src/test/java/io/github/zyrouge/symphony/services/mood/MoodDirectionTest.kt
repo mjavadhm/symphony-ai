@@ -56,6 +56,6 @@ class MoodDirectionTest {
         }
         val vectors = MoodRecommender.diverse(seeds)
         assertEquals(5, vectors.size)
-        assertEquals((0..4).toSet(), vectors.map { it.indexOf(1f) }.toSet())
+        assertEquals((0..4).toSet(), vectors.map { vector -> vector.indexOfFirst { it == 1f } }.toSet())
     }
 }
