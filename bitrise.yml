@@ -1,0 +1,45 @@
+format_version: "13"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: android
+meta:
+  bitrise.io:
+    stack: linux-docker-android-22.04
+workflows:
+  mood-debug:
+    triggers:
+      push:
+        - branch: codex/experimental-mood-session
+    steps:
+      - git-clone@8: {}
+      - script@1:
+          title: Prepare translations and native sources
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                git submodule update --init --recursive
+                npm ci
+                npm run i18n:build
+      - script@1:
+          title: Run unit tests and build debug APKs
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                sdkmanager 'platforms;android-35' 'cmake;3.22.1'
+                ./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug --stacktrace --max-workers=2
+                cp app/build/outputs/apk/debug/*.apk app/build/outputs/apk/androidTest/debug/*.apk "$BITRISE_DEPLOY_DIR/"
+      - script@1:
+          title: Collect unit test reports
+          is_always_run: true
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                if [[ -d app/build/test-results/testDebugUnitTest ]]; then
+                  tar -czf "$BITRISE_DEPLOY_DIR/unit-tests.tar.gz" -C app/build test-results/testDebugUnitTest
+                fi
+      - deploy-to-bitrise-io@2:
+          is_always_run: true
+          inputs:
+            - is_enable_public_page: "false"
