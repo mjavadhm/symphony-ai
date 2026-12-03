@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import io.github.zyrouge.symphony.services.groove.Song
 import io.github.zyrouge.symphony.services.mood.*
 import io.github.zyrouge.symphony.ui.components.GlassSettingsScaffold
-import io.github.zyrouge.symphony.ui.components.ReadableText
 import io.github.zyrouge.symphony.ui.helpers.ViewContext
 import io.github.zyrouge.symphony.ui.view.NowPlayingViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.IndexSongsSettingsRoute
@@ -90,7 +88,7 @@ fun MoodContent(context: ViewContext, padding: PaddingValues) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             if (state.attached) context.symphony.radio.shorty.playPause() else service.resume(profile.id)
-                        }) { Text(if (state.attached && playing) "Pause" else "Continue") }
+                        }) { Text(if (state.attached && (playing || state.advancing)) "Pause" else "Continue") }
                         TextButton(enabled = state.attached, onClick = { context.symphony.radio.shorty.skip() }) { Text("Next") }
                         TextButton(onClick = { context.navController.navigate(NowPlayingViewRoute) }) { Text("Open player") }
                     }

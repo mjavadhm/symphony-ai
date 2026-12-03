@@ -346,6 +346,9 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
         player?.let { p ->
             player = null
             p.setOnPlaybackPositionListener {}
+            p.setOnPreparedListener(null)
+            p.setOnFinishListener(null)
+            p.setOnErrorListener(null)
             p.moodTag?.let { tag -> symphony.moods.recordVisit(tag, p.visitId, p.activelyPlayedMs, p.coveredMs, reason) }
             
             // Mood visits retain even quick skips so the shared learner can use their weak evidence.

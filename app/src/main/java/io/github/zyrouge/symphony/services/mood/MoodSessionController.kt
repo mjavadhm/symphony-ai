@@ -25,6 +25,7 @@ data class MoodSessionState(
     val visits: List<MoodVisit> = emptyList(),
     val attached: Boolean = false,
     val busy: Boolean = false,
+    val advancing: Boolean = false,
     val exhausted: Boolean = false,
     val message: String = "",
 )
@@ -38,6 +39,10 @@ class MoodSessionController(private val symphony: Symphony) : Symphony.Hooks {
     private val revision = AtomicLong()
     private val ownershipRevision = AtomicLong()
     private var waitingToAdvance: Long? = null
+        set(value) {
+            field = value
+            mutableState.update { it.copy(advancing = value != null) }
+        }
     private val playIntentRevision = AtomicLong()
     private val prefs = symphony.applicationContext.getSharedPreferences("mood_playback", 0)
     private val mutableState = MutableStateFlow(MoodSessionState())
