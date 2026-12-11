@@ -69,6 +69,7 @@ class SpotizerDownloadManager(
         val wasCachedOnServer: Boolean = false,
         val error: String? = null,
         val savedFileName: String? = null,
+        val server: String? = null,
     ) {
         val isActive: Boolean
             get() = phase == Phase.Queued ||
@@ -90,12 +91,13 @@ class SpotizerDownloadManager(
     val items: StateFlow<List<Item>> = state.items
 
     /** Returns false when the track is already queued or running. */
-    fun enqueueTrack(track: SpotizerTrack): Boolean {
-        if (track.id == null) return false
+    fun enqueueTrack(track: SpotizerTrack, server: String = settings.serverBaseUrl.value): Boolean {
+        if (track.id == null || server != settings.serverBaseUrl.value) return false
         val item = Item(
             id = nextId.getAndIncrement(),
             track = track,
             quality = settings.downloadQuality.value,
+            server = server,
         )
         if (!state.enqueue(item)) return false
         startJob(item.id)
@@ -104,6 +106,7 @@ class SpotizerDownloadManager(
 
     /** Returns (enqueued, skipped). Skips tracks already on device when enabled. */
     fun enqueueAlbumTracks(tracks: List<SpotizerTrack>): Pair<Int, Int> {
+        val server = settings.serverBaseUrl.value
         var enqueued = 0
         var skipped = 0
         val skipExisting = settings.skipExistingTracks.value
@@ -112,7 +115,7 @@ class SpotizerDownloadManager(
                 skipped += 1
                 continue
             }
-            if (enqueueTrack(track)) {
+            if (enqueueTrack(track, server)) {
                 enqueued += 1
             } else {
                 skipped += 1
@@ -210,6 +213,8 @@ class SpotizerDownloadManager(
 
     private suspend fun process(itemId: Long) {
         val item = currentItem(itemId) ?: return
+        val server = item.server ?: settings.serverBaseUrl.value
+        settings.clientKeyForServer(server)
         val trackId = item.track.id
             ?: run {
                 update(itemId) { it.copy(phase = Phase.Failed, error = "Track has no id") }
@@ -230,15 +235,16 @@ class SpotizerDownloadManager(
         }
 
         update(itemId) { it.copy(phase = Phase.CheckingServer) }
-        val status = runCatching { client.getTrackStatus(trackId, item.quality) }.getOrNull()
+        val status = runCatching { client.getTrackStatus(trackId, item.quality, server) }.getOrNull()
         val cachedOnServer = status?.cached == true
         update(itemId) { it.copy(wasCachedOnServer = cachedOnServer) }
 
+        settings.clientKeyForServer(server)
         val userId = runCatching { resolveUserId() }.getOrNull()
-        val url = client.downloadUrl(trackId, item.quality, userId)
+        val url = client.downloadUrl(trackId, item.quality, userId, server)
         val tempFile = File(
             context.cacheDir,
-            "spotizer_" + trackId + "_" + item.quality + ".part",
+            "spotizer_" + server.hashCode() + "_" + trackId + "_" + item.quality + ".part",
         )
 
         var totalBytes = 0L
@@ -251,7 +257,7 @@ class SpotizerDownloadManager(
                 return
             }
             val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
-            val requestBuilder = client.buildRequest(url).get()
+            val requestBuilder = client.buildRequest(url, server).get()
             if (existingBytes > 0L) {
                 requestBuilder.header("Range", "bytes=" + existingBytes + "-")
             }

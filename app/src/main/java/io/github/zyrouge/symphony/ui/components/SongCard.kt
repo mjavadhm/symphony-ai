@@ -73,7 +73,8 @@ fun SongCard(
     thumbnailLabel: (@Composable () -> Unit)? = null,
     thumbnailLabelStyle: SongCardThumbnailLabelStyle = SongCardThumbnailLabelStyle.Default,
     trailingOptionsContent: (@Composable ColumnScope.(() -> Unit) -> Unit)? = null,
-    onClick: () -> Unit,
+    showOptions: Boolean = true,
+    onClick: (() -> Unit)? = null,
 ) {
     val queue by context.symphony.radio.observatory.queue.collectAsState()
     val queueIndex by context.symphony.radio.observatory.queueIndex.collectAsState()
@@ -89,8 +90,8 @@ fun SongCard(
     val isSemanticSearchReady by context.symphony.semanticSearch.isReady.collectAsState()
     val showAiOption = isSemanticSearchEnabled && isSemanticSearchReady
 
-    val isEmbedded = remember(song, showAiOption) {
-        if (showAiOption) {
+    val isEmbedded = remember(song, showAiOption, showOptions) {
+        if (showAiOption && showOptions) {
             context.symphony.semanticSearch.repository?.isTrackEmbedded(
                 title = song.title,
                 artist = song.artists.joinToString(),
@@ -99,11 +100,7 @@ fun SongCard(
         } else false
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        onClick = onClick
-    ) {
+    val content: @Composable () -> Unit = {
         Box(modifier = Modifier.padding(12.dp, 12.dp, 4.dp, 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 leading()
@@ -175,7 +172,7 @@ fun SongCard(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(15.dp))
+                if (showOptions || (!disableHeartIcon && isFavorite)) Spacer(modifier = Modifier.width(15.dp))
 
                 Row {
                     if (!disableHeartIcon && isFavorite) {
@@ -194,30 +191,38 @@ fun SongCard(
                         }
                     }
 
-                    var showOptionsMenu by remember { mutableStateOf(false) }
-                    IconButton(
-                        onClick = { showOptionsMenu = !showOptionsMenu }
-                    ) {
-                        Icon(
-                            Icons.Filled.MoreVert,
-                            null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        SongDropdownMenu(
-                            context,
-                            song,
-                            isFavorite = isFavorite,
-                            isEmbedded = isEmbedded,
-                            trailingContent = trailingOptionsContent,
-                            expanded = showOptionsMenu,
-                            onDismissRequest = {
-                                showOptionsMenu = false
-                            }
-                        )
+                    if (showOptions) {
+                        var showOptionsMenu by remember { mutableStateOf(false) }
+                        IconButton(
+                            onClick = { showOptionsMenu = !showOptionsMenu }
+                        ) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                null,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            SongDropdownMenu(
+                                context,
+                                song,
+                                isFavorite = isFavorite,
+                                isEmbedded = isEmbedded,
+                                trailingContent = trailingOptionsContent,
+                                expanded = showOptionsMenu,
+                                onDismissRequest = {
+                                    showOptionsMenu = false
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+    val colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+    if (onClick == null) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = colors) { content() }
+    } else {
+        Card(modifier = Modifier.fillMaxWidth(), colors = colors, onClick = onClick) { content() }
     }
 }
 

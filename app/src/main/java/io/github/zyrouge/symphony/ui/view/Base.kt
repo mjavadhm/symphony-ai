@@ -157,6 +157,12 @@ fun BaseView(symphony: Symphony, activity: MainActivity) {
                 baseComposable<OnlineArtistViewRoute> {
                     OnlineArtistView(context, it.toRoute())
                 }
+                baseComposable<io.github.zyrouge.symphony.ui.view.mood.MoodSeedPickerRoute> {
+                    io.github.zyrouge.symphony.ui.view.mood.MoodSeedPicker(context)
+                }
+                baseComposable<io.github.zyrouge.symphony.ui.view.spotizer.SpotizerListImportRoute> {
+                    io.github.zyrouge.symphony.ui.view.spotizer.SpotizerListImportView(context)
+                }
                 baseComposable<SpotizerDownloadsViewRoute> {
                     DownloadQueueView(context)
                 }

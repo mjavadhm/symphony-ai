@@ -2,12 +2,18 @@ package io.github.zyrouge.symphony.services.spotizer
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.net.URLEncoder
+import kotlin.coroutines.resumeWithException
 import java.util.concurrent.TimeUnit
 
 class SpotizerApiException(val statusCode: Int, message: String) : Exception(message)
@@ -27,43 +33,51 @@ class SpotizerClient(private val settings: SpotizerSettings) {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private fun baseUrl() = settings.serverBaseUrl.value.trimEnd('/')
+    private fun baseUrl(server: String = settings.serverBaseUrl.value) = server.trimEnd('/').removeSuffix("/v1")
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-    fun buildRequest(url: String): Request.Builder {
+    fun buildRequest(url: String, server: String = settings.serverBaseUrl.value): Request.Builder {
         val builder = Request.Builder().url(url)
-        val clientKey = settings.clientKey.value
+        val clientKey = settings.clientKeyForServer(server)
         if (clientKey.isNotBlank()) {
             builder.header("X-Client-Key", clientKey)
         }
         return builder
     }
 
-    private fun getBody(url: String): String {
-        http.newCall(buildRequest(url).get().build()).execute().use { response ->
-            val body = response.body?.string() ?: ""
-            if (!response.isSuccessful) {
-                throw SpotizerApiException(
-                    response.code,
-                    "Spotizer API error " + response.code + " for " + url,
-                )
-            }
-            return body
+    private fun getBody(url: String, server: String = settings.serverBaseUrl.value): String =
+        http.newCall(buildRequest(url, server).get().build()).execute().use(::readBody)
+
+    private fun readBody(response: Response): String {
+        if (!response.isSuccessful) {
+            throw SpotizerApiException(response.code, "Spotizer API returned HTTP ${response.code}")
         }
+        return response.body?.string().orEmpty()
     }
 
     suspend fun searchTracks(
         query: String,
         limit: Int = 25,
         offset: Int = 0,
-    ): SpotizerTrackSearchResponse = withContext(Dispatchers.IO) {
-        json.decodeFromString<SpotizerTrackSearchResponse>(
-            getBody(
-                baseUrl() + "/v1/search?q=" + encode(query) +
-                        "&type=track&limit=" + limit + "&offset=" + offset
-            )
-        )
+        server: String = settings.serverBaseUrl.value,
+    ): SpotizerTrackSearchResponse = suspendCancellableCoroutine { continuation ->
+        val url = baseUrl(server) + "/v1/search?q=" + encode(query) +
+            "&type=track&limit=" + limit + "&offset=" + offset
+        val call = http.newCall(buildRequest(url, server).get().build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    json.decodeFromString<SpotizerTrackSearchResponse>(response.use(::readBody))
+                }
+                if (continuation.isActive) continuation.resumeWith(result)
+            }
+        })
     }
 
     suspend fun searchAlbums(
@@ -100,10 +114,10 @@ class SpotizerClient(private val settings: SpotizerSettings) {
         json.decodeFromString<SpotizerArtist>(getBody(baseUrl() + "/v1/artists/" + id))
     }
 
-    suspend fun getTrackStatus(id: Long, quality: String): SpotizerTrackStatus =
+    suspend fun getTrackStatus(id: Long, quality: String, server: String = settings.serverBaseUrl.value): SpotizerTrackStatus =
         withContext(Dispatchers.IO) {
             json.decodeFromString<SpotizerTrackStatus>(
-                getBody(baseUrl() + "/v1/tracks/" + id + "/status?quality=" + encode(quality))
+                getBody(baseUrl(server) + "/v1/tracks/" + id + "/status?quality=" + encode(quality), server)
             )
         }
 
@@ -144,8 +158,8 @@ class SpotizerClient(private val settings: SpotizerSettings) {
     fun streamUrl(id: Long, quality: String): String =
         baseUrl() + "/v1/tracks/" + id + "/stream?quality=" + encode(quality)
 
-    fun downloadUrl(id: Long, quality: String, userId: String? = null): String {
-        var url = baseUrl() + "/v1/tracks/" + id + "/download?quality=" + encode(quality)
+    fun downloadUrl(id: Long, quality: String, userId: String? = null, server: String = settings.serverBaseUrl.value): String {
+        var url = baseUrl(server) + "/v1/tracks/" + id + "/download?quality=" + encode(quality)
         if (!userId.isNullOrBlank()) {
             url += "&user_id=" + encode(userId)
         }

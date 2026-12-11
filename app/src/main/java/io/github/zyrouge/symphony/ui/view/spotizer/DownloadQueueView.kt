@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -234,6 +235,11 @@ fun DownloadQueueView(context: ViewContext) {
         title = "Spotizer downloads",
         topBarActions = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassSurface(shape = CircleShape) {
+                    IconButton(onClick = { context.navController.navigate(SpotizerListImportRoute) }) {
+                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Import track list")
+                    }
+                }
                 GlassSurface(shape = CircleShape) {
                     IconButton(
                         enabled = !isScanning,

@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,9 +20,11 @@ import coil.compose.AsyncImage
 import io.github.zyrouge.symphony.services.online.*
 import io.github.zyrouge.symphony.ui.components.GlassSurface
 import io.github.zyrouge.symphony.ui.helpers.ViewContext
+import io.github.zyrouge.symphony.ui.view.spotizer.SpotizerDownloadsViewRoute
+import io.github.zyrouge.symphony.ui.view.spotizer.SpotizerListImportRoute
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun OnlineView(context: ViewContext) {
     var query by remember { mutableStateOf("") }
@@ -58,12 +61,17 @@ fun OnlineView(context: ViewContext) {
         Modifier.fillMaxSize().padding(homePadding).padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Spotizer", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "Find music by track, artist, or album.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Spotizer", style = MaterialTheme.typography.headlineMedium)
+            TextButton(onClick = { context.navController.navigate(SpotizerListImportRoute) }) {
+                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Import list")
+            }
+            IconButton(onClick = { context.navController.navigate(SpotizerDownloadsViewRoute) }) {
+                Icon(Icons.Filled.Download, "Downloads")
+            }
+        }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             SpotizerSearchType.entries.forEachIndexed { index, type ->
                 SegmentedButton(

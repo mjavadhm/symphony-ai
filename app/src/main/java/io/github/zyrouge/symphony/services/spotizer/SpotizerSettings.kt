@@ -128,6 +128,13 @@ class SpotizerSettings(context: Context) {
     private val _clientKey = MutableStateFlow(prefs.getString(KEY_CLIENT_KEY, "") ?: "")
     val clientKey: StateFlow<String> = _clientKey
 
+    @Synchronized
+    internal fun clientKeyForServer(server: String): String {
+        check(_serverBaseUrl.value == server) { "Spotizer server changed. Search again on the current server." }
+        return _clientKey.value
+    }
+
+    @Synchronized
     fun setClientKey(value: String) {
         prefs.edit().putString(KEY_CLIENT_KEY, value).apply()
         _clientKey.value = value
