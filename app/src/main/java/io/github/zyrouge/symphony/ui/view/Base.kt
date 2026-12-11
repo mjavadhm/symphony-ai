@@ -157,6 +157,12 @@ fun BaseView(symphony: Symphony, activity: MainActivity) {
                 baseComposable<OnlineArtistViewRoute> {
                     OnlineArtistView(context, it.toRoute())
                 }
+                baseComposable<io.github.zyrouge.symphony.ui.view.mood.MoodLibraryRoute> {
+                    io.github.zyrouge.symphony.ui.view.mood.MoodLibraryView(context)
+                }
+                baseComposable<io.github.zyrouge.symphony.ui.view.mood.MoodHistoryRoute> {
+                    io.github.zyrouge.symphony.ui.view.mood.MoodHistoryView(context)
+                }
                 baseComposable<io.github.zyrouge.symphony.ui.view.mood.MoodSeedPickerRoute> {
                     io.github.zyrouge.symphony.ui.view.mood.MoodSeedPicker(context)
                 }

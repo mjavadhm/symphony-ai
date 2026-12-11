@@ -7,12 +7,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
@@ -56,54 +60,43 @@ fun MoodContent(context: ViewContext, padding: PaddingValues) {
     val openPicker = { context.navController.navigate(MoodSeedPickerRoute) }
     var settings by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf<MoodProfile?>(null) }
-    var deleting by remember { mutableStateOf<MoodProfile?>(null) }
     val profile = state.profile
     val run = state.run
-    val currentIndex = run?.index ?: 0
-    val current = run?.queue?.getOrNull(currentIndex)
-    var showHistory by rememberSaveable(run?.id) { mutableStateOf(false) }
-    var showProfiles by rememberSaveable { mutableStateOf(false) }
+    val current = run?.queue?.getOrNull(run.index)
+    val upcoming = run?.let { it.queue.drop(it.index + 1) }.orEmpty()
+    val hasHistory = run != null && state.visits.any { it.runId == run.id }
     var menu by remember { mutableStateOf(false) }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().hazeSource(state = LocalHazeState.current, zIndex = 1f),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(
-            top = padding.calculateTopPadding() + 8.dp,
-            bottom = padding.calculateBottomPadding() + 12.dp,
-            start = 14.dp,
-            end = 14.dp,
-        ),
+        modifier = Modifier.fillMaxSize()
+            .padding(padding)
+            .clipToBounds()
+            .hazeSource(state = LocalHazeState.current, zIndex = 1f),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        item {
-            GlassSurface(Modifier.fillMaxWidth(), RoundedCornerShape(20.dp)) {
-                Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        item(key = "session") {
+            GlassSurface(Modifier.fillMaxWidth(), RoundedCornerShape(24.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(profile?.name ?: "Mood session", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                        Text(profile?.let(::moodDisplayName) ?: "Start a mood",
+                            Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                         if (profile != null) Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Session options") }
                             DropdownMenu(menu, { menu = false }) {
                                 DropdownMenuItem({ Text("New mood") }, { menu = false; openPicker() })
                                 DropdownMenuItem({ Text("Settings") }, { menu = false; settings = true })
                                 DropdownMenuItem({ Text(if (profile.saved) "Rename" else "Save mood") }, { menu = false; naming = profile })
-                                DropdownMenuItem({ Text("Fresh queue") }, { menu = false; service.resume(profile.id, fresh = true) })
+                                DropdownMenuItem({ Text("Fresh queue") }, { menu = false; service.resume(profile.id, fresh = true) }, enabled = !state.busy)
                                 if (state.attached) DropdownMenuItem({ Text("Normal playback") }, { menu = false; service.normalPlayback() })
                             }
                         }
                     }
                     if (profile == null) {
-                        Text("Choose songs to start your mood.", Modifier.padding(vertical = 8.dp))
+                        Text("Choose the songs you feel like hearing.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Button(onClick = openPicker, enabled = !state.busy) { Text("Choose songs") }
-                    }
-                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (state.message.isNotBlank()) Text(state.message)
-                }
-            }
-        }
-        if (profile != null && run != null) {
-            if (current != null) item {
-                GlassSurface(Modifier.fillMaxWidth(), RoundedCornerShape(20.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        MoodTrackRow(context, current.track, if (current.trial) "Trying a different mood" else "Current song", highlighted = state.attached)
+                    } else if (current != null) {
+                        MoodTrackRow(context, current.track, if (current.trial) "Trying a different mood" else null,
+                            highlighted = state.attached)
                         MoodReactionButtons(context, profile, current.track)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
@@ -113,65 +106,61 @@ fun MoodContent(context: ViewContext, padding: PaddingValues) {
                             TextButton(onClick = { context.navController.navigate(NowPlayingViewRoute) }) { Text("Open player") }
                         }
                     }
+                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.message.isNotBlank()) Text(state.message)
                 }
             }
-            if (run.index + 1 < run.queue.size) item {
-                Text("Up next", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
-            }
-            items(run.queue.drop(currentIndex + 1), key = { it.id }) { entry ->
-                MoodTrackRow(context, entry.track, if (entry.trial) "Trying a different mood" else null)
-            }
-            val visits = state.visits.filter { it.runId == run.id }.asReversed()
-            if (visits.isNotEmpty()) item {
-                MoodSection("Recently played", showHistory) { showHistory = !showHistory }
-            }
-            if (showHistory) items(visits, key = { "visit:${it.id}" }) { visit ->
-                MoodTrackRow(context, visit.track)
-                MoodReactionButtons(context, profile, visit.track)
+        }
+        if (state.profiles.isNotEmpty() || hasHistory) item(key = "collections") {
+            GlassSurface(Modifier.fillMaxWidth(), RoundedCornerShape(20.dp)) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    if (state.profiles.isNotEmpty()) MoodCollectionLink("Your moods", Icons.Filled.LibraryMusic) {
+                        context.navController.navigate(MoodLibraryRoute)
+                    }
+                    if (hasHistory) {
+                        if (state.profiles.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        MoodCollectionLink("Recently played", Icons.AutoMirrored.Filled.List) {
+                            context.navController.navigate(MoodHistoryRoute)
+                        }
+                    }
+                }
             }
         }
-        if (state.profiles.isNotEmpty()) item {
-            MoodSection("Your moods", showProfiles) { showProfiles = !showProfiles }
+        if (upcoming.isNotEmpty()) item(key = "queue-heading") {
+            Text("Up next", Modifier.padding(start = 4.dp, top = 4.dp), style = MaterialTheme.typography.titleMedium)
         }
-        if (showProfiles) items(state.profiles, key = { it.id }) { saved ->
-            Text(saved.name, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
-            FlowRow {
-                TextButton(onClick = { service.resume(saved.id) }) { Text("Continue") }
-                TextButton(onClick = { service.resume(saved.id, fresh = true) }) { Text("Fresh queue") }
-                TextButton(onClick = { naming = saved }) { Text(if (saved.saved) "Rename" else "Save") }
-                TextButton(onClick = { deleting = saved }) { Text("Delete") }
-            }
+        items(upcoming, key = { "queue:${it.id}" }) { entry ->
+            MoodTrackRow(context, entry.track, if (entry.trial) "Trying a different mood" else null)
         }
     }
     if (settings && profile != null) MoodSettings(profile, dismiss = { settings = false }) { discovery, days ->
-        settings = false; service.configure(profile.id, discovery, days)
+        settings = false
+        service.configure(profile.id, discovery, days)
     }
     naming?.let { selected ->
-        var name by remember(selected.id) { mutableStateOf(if (selected.saved) selected.name else "") }
-        AlertDialog(onDismissRequest = { naming = null }, title = { Text("Save mood") },
-            text = { Column { OutlinedTextField(name, { name = it.take(100) }, label = { Text("Name") }); Text("Your reactions and settings keep learning automatically.") } },
-            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { service.rename(selected.id, name); naming = null }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { naming = null }) { Text("Cancel") } })
-    }
-    deleting?.let { selected -> AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete this mood?") },
-        text = { Text("Deletes its sessions and reactions. Its reactions will also stop contributing to general recommendations. Listening history is kept.") },
-        confirmButton = { TextButton(onClick = { service.delete(selected.id); deleting = null }) { Text("Delete") } },
-        dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }) }
-}
-
-@Composable
-private fun MoodSection(title: String, expanded: Boolean, toggle: () -> Unit) {
-    HorizontalDivider()
-    Row(Modifier.fillMaxWidth().clickable(onClick = toggle).padding(vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-            if (expanded) "Collapse" else "Expand")
+        MoodNameDialog(selected, onDismiss = { naming = null }) { name ->
+            naming = null
+            service.rename(selected.id, name)
+        }
     }
 }
 
 @Composable
-private fun MoodTrackRow(context: ViewContext, track: MoodTrackRef, label: String? = null, highlighted: Boolean = false) {
+private fun MoodCollectionLink(title: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 54.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun MoodTrackRow(context: ViewContext, track: MoodTrackRef, label: String? = null, highlighted: Boolean = false) {
     if (label != null) {
         Text(label, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelLarge)
     }
@@ -194,7 +183,7 @@ fun MoodPlayerReactions(context: ViewContext, songId: String) {
     if (!state.attached) return
     val tag = context.symphony.moods.playbackTag(songId) ?: return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        TextButton(onClick = { context.navController.navigate(MoodSessionsRoute) }) { Text("Mood session · ${profile.name}") }
+        TextButton(onClick = { context.navController.navigate(MoodSessionsRoute) }) { Text("Mood session · ${moodDisplayName(profile)}") }
         if (tag.trial) Text("Trying a different mood")
         MoodReactionButtons(context, profile, tag.track)
     }
@@ -202,7 +191,7 @@ fun MoodPlayerReactions(context: ViewContext, songId: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MoodReactionButtons(context: ViewContext, profile: MoodProfile, track: MoodTrackRef) {
+internal fun MoodReactionButtons(context: ViewContext, profile: MoodProfile, track: MoodTrackRef) {
     val reaction = profile.reactions[track.key]?.value
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(selected = reaction == 1,
