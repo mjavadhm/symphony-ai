@@ -30,6 +30,23 @@ class SongTextSearchTest {
         }
     }
 
+    @Test fun `a mistyped word or prefix can match without typing the full title`() {
+        val library = sequenceOf(
+            Track("unrelated", "Everybody Is Here"),
+            somewhere,
+        )
+        for (query in listOf("somwhere", "somwhe", "belnog", "somwhere belong", "somwhere linkin park")) {
+            assertEquals(listOf("linkin-park"), SongTextSearch.search(query, library).map { it.entity }, query)
+        }
+        assertTrue(SongTextSearch.search("zom", library).isEmpty())
+        assertTrue(SongTextSearch.search("somaazzz", library).isEmpty())
+    }
+
+    @Test fun `literal prefix results stay above approximate word matches`() {
+        val library = sequenceOf(somewhere, Track("literal", "Somwhere Remix"))
+        assertEquals(listOf("literal", "linkin-park"), SongTextSearch.search("somwhere", library).map { it.entity })
+    }
+
     @Test fun `title and artist identify the intended recording`() {
         val cover = Track("cover", "Somewhere I Belong", artists = listOf("Tribute Band"))
         val library = sequenceOf(cover, somewhere)
