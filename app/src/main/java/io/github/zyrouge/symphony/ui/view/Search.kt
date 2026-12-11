@@ -13,12 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -33,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +45,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -53,7 +54,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -83,8 +83,8 @@ import io.github.zyrouge.symphony.ui.view.spotizer.SpotizerDownloadsViewRoute
 import io.github.zyrouge.symphony.ui.view.spotizer.SpotizerStreamBar
 import io.github.zyrouge.symphony.utils.joinToStringIfNotEmpty
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -129,105 +129,114 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
     fun isChipSelected(kind: Groove.Kind) =
         (selectedChip == null && !isAiSearchSelected) || selectedChip == kind
 
-    var currentTermsRoutine: Job? = null
-    fun setTerms(nTerms: String) {
-        terms = nTerms
+    val librarySongIds by context.symphony.groove.song.all.collectAsState()
+    var visibleSongCount by remember(terms, selectedChip, isAiSearchSelected, isOnlineSearch) {
+        mutableStateOf(if (selectedChip == Groove.Kind.SONG) 20 else 7)
+    }
+    LaunchedEffect(terms, selectedChip, isAiSearchSelected, isOnlineSearch, librarySongIds) {
+        val query = terms.trim()
+        if (isOnlineSearch || query.isEmpty()) {
+            isSearching = false
+            results = null
+            return@LaunchedEffect
+        }
+
+        val category = selectedChip
+        val useAi = isAiSearchSelected
+        val library = librarySongIds
+        fun includes(kind: Groove.Kind) = category == null || category == kind
+
         isSearching = true
-        currentTermsRoutine?.cancel()
-        currentTermsRoutine = coroutineScope.launch {
-            withContext(Dispatchers.Default) {
-                delay(250)
-                val songIds = mutableListOf<String>()
-                val artistNames = mutableListOf<String>()
-                val albumIds = mutableListOf<String>()
-                val albumArtistNames = mutableListOf<String>()
-                val genreNames = mutableListOf<String>()
-                val playlistIds = mutableListOf<String>()
+        delay(250)
+        results = withContext(Dispatchers.Default) {
+            val searchContext = coroutineContext
+            val songIds = mutableListOf<String>()
+            val artistNames = mutableListOf<String>()
+            val albumIds = mutableListOf<String>()
+            val albumArtistNames = mutableListOf<String>()
+            val genreNames = mutableListOf<String>()
+            val playlistIds = mutableListOf<String>()
 
-                if (isAiSearchSelected) {
-                    val aiResults = context.symphony.semanticSearch.search(terms)
+            if (useAi) {
+                val aiResults = context.symphony.semanticSearch.search(query)
 
-                    // aiResults contains file paths or filenames. We need to map them to song IDs.
-                    // Groove.Song has path and filename.
-                    val allSongs = context.symphony.groove.song.values()
-                    for (path in aiResults) {
-                        val matchedSong = allSongs.find {
-                            it.path == path || it.filename == path || it.path.endsWith(path)
-                        }
-                        if (matchedSong != null) {
-                            songIds.add(matchedSong.id)
-                        }
+                // aiResults contains file paths or filenames. We need to map them to song IDs.
+                // Groove.Song has path and filename.
+                val allSongs = context.symphony.groove.song.values()
+                for (path in aiResults) {
+                    val matchedSong = allSongs.find {
+                        it.path == path || it.filename == path || it.path.endsWith(path)
                     }
-                } else {
-                    if (isChipSelected(Groove.Kind.SONG)) {
-                        songIds.addAll(
-                            context.symphony.groove.song
-                                .search(context.symphony.groove.song.ids(), terms)
-                                .map { it.entity }
-                        )
-                    }
-                    if (isChipSelected(Groove.Kind.ARTIST)) {
-                        artistNames.addAll(
-                            context.symphony.groove.artist
-                                .search(context.symphony.groove.artist.ids(), terms)
-                                .map { it.entity }
-                        )
-                    }
-                    if (isChipSelected(Groove.Kind.ALBUM)) {
-                        albumIds.addAll(
-                            context.symphony.groove.album
-                                .search(context.symphony.groove.album.ids(), terms)
-                                .map { it.entity }
-                        )
-                    }
-                    if (isChipSelected(Groove.Kind.ALBUM_ARTIST)) {
-                        albumArtistNames.addAll(
-                            context.symphony.groove.albumArtist
-                                .search(context.symphony.groove.albumArtist.ids(), terms)
-                                .map { it.entity }
-                        )
-                    }
-                    if (isChipSelected(Groove.Kind.GENRE)) {
-                        genreNames.addAll(
-                            context.symphony.groove.genre
-                                .search(context.symphony.groove.genre.ids(), terms)
-                                .map { it.entity }
-                        )
-                    }
-                    if (isChipSelected(Groove.Kind.PLAYLIST)) {
-                        playlistIds.addAll(
-                            context.symphony.groove.playlist
-                                .search(context.symphony.groove.playlist.ids(), terms)
-                                .map { it.entity }
-                        )
+                    if (matchedSong != null) {
+                        songIds.add(matchedSong.id)
                     }
                 }
-
-                results = SearchResult(
-                    songIds = songIds.distinct(),
-                    artistNames = artistNames,
-                    albumIds = albumIds,
-                    albumArtistNames = albumArtistNames,
-                    genreNames = genreNames,
-                    playlistIds = playlistIds,
-                )
+            } else {
+                if (includes(Groove.Kind.SONG)) {
+                    songIds.addAll(
+                        context.symphony.groove.song
+                            .search(library, query, limit = -1) { searchContext.ensureActive() }
+                            .map { it.entity }
+                    )
+                }
+                if (includes(Groove.Kind.ARTIST)) {
+                    artistNames.addAll(
+                        context.symphony.groove.artist
+                            .search(context.symphony.groove.artist.ids(), query)
+                            .map { it.entity }
+                    )
+                }
+                if (includes(Groove.Kind.ALBUM)) {
+                    albumIds.addAll(
+                        context.symphony.groove.album
+                            .search(context.symphony.groove.album.ids(), query)
+                            .map { it.entity }
+                    )
+                }
+                if (includes(Groove.Kind.ALBUM_ARTIST)) {
+                    albumArtistNames.addAll(
+                        context.symphony.groove.albumArtist
+                            .search(context.symphony.groove.albumArtist.ids(), query)
+                            .map { it.entity }
+                    )
+                }
+                if (includes(Groove.Kind.GENRE)) {
+                    genreNames.addAll(
+                        context.symphony.groove.genre
+                            .search(context.symphony.groove.genre.ids(), query)
+                            .map { it.entity }
+                    )
+                }
+                if (includes(Groove.Kind.PLAYLIST)) {
+                    playlistIds.addAll(
+                        context.symphony.groove.playlist
+                            .search(context.symphony.groove.playlist.ids(), query)
+                            .map { it.entity }
+                    )
+                }
             }
-            isSearching = false
+
+            SearchResult(
+                songIds = songIds.distinct(),
+                artistNames = artistNames,
+                albumIds = albumIds,
+                albumArtistNames = albumArtistNames,
+                genreNames = genreNames,
+                playlistIds = playlistIds,
+            )
         }
+        isSearching = false
     }
 
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
-    val textFieldFocusRequester = FocusRequester()
+    val textFieldFocusRequester = remember { FocusRequester() }
     val chipsScrollState = rememberScrollState()
     var initialScroll = remember { false }
     val hazeState = remember { HazeState() }
 
-    LaunchedEffect(LocalContext.current) {
+    LaunchedEffect(textFieldFocusRequester) {
         textFieldFocusRequester.requestFocus()
-        snapshotFlow { configuration.orientation }.collect {
-            setTerms(terms)
-        }
     }
 
     LaunchedEffect(terms, searchSource) {
@@ -287,7 +296,7 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                     )
                                     BasicTextField(
                                         value = terms,
-                                        onValueChange = { setTerms(it) },
+                                        onValueChange = { terms = it },
                                         singleLine = true,
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                                             color = MaterialTheme.colorScheme.onSurface,
@@ -318,7 +327,7 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                     if (terms.isNotEmpty()) {
                                         IconButton(
                                             modifier = Modifier.size(28.dp),
-                                            onClick = { setTerms("") },
+                                            onClick = { terms = "" },
                                         ) {
                                             Icon(
                                                 Icons.Filled.Close,
@@ -355,7 +364,6 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                 label = { Text("Local") },
                                 onClick = {
                                     searchSource = "local"
-                                    setTerms(terms)
                                 }
                             )
                             GlassFilterChip(
@@ -363,7 +371,6 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                 label = { Text("Online (Spotizer)") },
                                 onClick = {
                                     searchSource = "online"
-                                    onlineSearch.onQueryChanged(terms)
                                 }
                             )
                         }
@@ -390,7 +397,6 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                     onClick = {
                                         selectedChip = null
                                         isAiSearchSelected = false
-                                        setTerms(terms)
                                     }
                                 )
                                 if (showAiSearchTab) {
@@ -402,7 +408,6 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                         onClick = {
                                             selectedChip = null
                                             isAiSearchSelected = true
-                                            setTerms(terms)
                                         }
                                     )
                                 }
@@ -437,7 +442,6 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                         onClick = {
                                             selectedChip = it
                                             isAiSearchSelected = false
-                                            setTerms(terms)
                                         }
                                     )
                                 }
@@ -514,16 +518,15 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                 }
 
                                 else -> {
-                                    Column(
+                                    LazyColumn(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .hazeSource(state = LocalHazeState.current, zIndex = 1f)
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(contentPadding)
+                                            .hazeSource(state = LocalHazeState.current, zIndex = 1f),
+                                        contentPadding = contentPadding,
                                     ) {
                                         if (hasSongs) {
-                                            SideHeading(context, Groove.Kind.SONG)
-                                            songIds.forEach { songId ->
+                                            item { SideHeading(context, Groove.Kind.SONG) }
+                                            items(songIds.take(visibleSongCount), key = { "SONG:${it}" }) { songId ->
                                                 context.symphony.groove.song.get(songId)?.let { song ->
                                                     SongCard(context, song) {
                                                         context.symphony.radio.shorty.playQueue(song.id)
@@ -531,9 +534,15 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                                 }
                                             }
                                         }
+                                        if (hasSongs && songIds.size > visibleSongCount) item(key = "more-songs") {
+                                            TextButton(
+                                                onClick = { visibleSongCount += 20 },
+                                                modifier = Modifier.padding(horizontal = 12.dp),
+                                            ) { Text("Show more songs (${songIds.size - visibleSongCount})") }
+                                        }
                                         if (hasArtists) {
-                                            SideHeading(context, Groove.Kind.ARTIST)
-                                            artistNames.forEach { artistName ->
+                                            item { SideHeading(context, Groove.Kind.ARTIST) }
+                                            items(artistNames, key = { "ARTIST:${it}" }) { artistName ->
                                                 context.symphony.groove.artist.get(artistName)
                                                     ?.let { artist ->
                                                         GenericGrooveCard(
@@ -561,8 +570,8 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                             }
                                         }
                                         if (hasAlbums) {
-                                            SideHeading(context, Groove.Kind.ALBUM)
-                                            albumIds.forEach { albumId ->
+                                            item { SideHeading(context, Groove.Kind.ALBUM) }
+                                            items(albumIds, key = { "ALBUM:${it}" }) { albumId ->
                                                 context.symphony.groove.album.get(albumId)
                                                     ?.let { album ->
                                                         GenericGrooveCard(
@@ -593,8 +602,8 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                             }
                                         }
                                         if (hasAlbumArtists) {
-                                            SideHeading(context, Groove.Kind.ALBUM_ARTIST)
-                                            albumArtistNames.forEach { albumArtistName ->
+                                            item { SideHeading(context, Groove.Kind.ALBUM_ARTIST) }
+                                            items(albumArtistNames, key = { "ALBUM_ARTIST:${it}" }) { albumArtistName ->
                                                 context.symphony.groove.albumArtist.get(albumArtistName)
                                                     ?.let { albumArtist ->
                                                         GenericGrooveCard(
@@ -622,8 +631,8 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                             }
                                         }
                                         if (hasPlaylists) {
-                                            SideHeading(context, Groove.Kind.PLAYLIST)
-                                            playlistIds.forEach { playlistId ->
+                                            item { SideHeading(context, Groove.Kind.PLAYLIST) }
+                                            items(playlistIds, key = { "PLAYLIST:${it}" }) { playlistId ->
                                                 context.symphony.groove.playlist.get(playlistId)
                                                     ?.let { playlist ->
                                                         GenericGrooveCard(
@@ -651,8 +660,8 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                             }
                                         }
                                         if (hasGenres) {
-                                            SideHeading(context, Groove.Kind.GENRE)
-                                            genreNames.forEach { genreName ->
+                                            item { SideHeading(context, Groove.Kind.GENRE) }
+                                            items(genreNames, key = { "GENRE:${it}" }) { genreName ->
                                                 context.symphony.groove.genre.get(genreName)
                                                     ?.let { genre ->
                                                         GenericGrooveCard(
@@ -675,7 +684,7 @@ fun SearchView(context: ViewContext, route: SearchViewRoute) {
                                                     }
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(12.dp))
+                                        item { Spacer(modifier = Modifier.height(12.dp)) }
                                     }
                                 }
                             }

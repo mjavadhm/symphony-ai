@@ -6,8 +6,6 @@ import io.github.zyrouge.symphony.Symphony
 import io.github.zyrouge.symphony.services.groove.Song
 import io.github.zyrouge.symphony.ui.helpers.Assets
 import io.github.zyrouge.symphony.ui.helpers.createHandyImageRequest
-import io.github.zyrouge.symphony.utils.FuzzySearchOption
-import io.github.zyrouge.symphony.utils.FuzzySearcher
 import io.github.zyrouge.symphony.utils.KeyGenerator
 import io.github.zyrouge.symphony.utils.Logger
 import io.github.zyrouge.symphony.utils.SimpleFileSystem
@@ -36,14 +34,6 @@ class SongRepository(private val symphony: Symphony) {
     private val index = SongLibraryIndex<Song>({ it.id }, { it.path })
     internal val pathCache get() = index.paths
     internal val idGenerator = KeyGenerator.TimeIncremental()
-    private val searcher = FuzzySearcher<String>(
-        options = listOf(
-            FuzzySearchOption({ v -> get(v)?.title?.let { compareString(it) } }, 3),
-            FuzzySearchOption({ v -> get(v)?.filename?.let { compareString(it) } }, 2),
-            FuzzySearchOption({ v -> get(v)?.artists?.let { compareCollection(it) } }),
-            FuzzySearchOption({ v -> get(v)?.album?.let { compareString(it) } })
-        )
-    )
 
     val isUpdating get() = symphony.groove.exposer.isUpdating
     val all = index.ids
@@ -84,8 +74,11 @@ class SongRepository(private val symphony: Symphony) {
         emitCount()
     }
 
-    fun search(songIds: List<String>, terms: String, limit: Int = 7) = searcher
-        .search(terms, songIds, maxLength = limit)
+    fun search(songIds: List<String>, terms: String, limit: Int = 7, checkpoint: () -> Unit = {}) =
+        SongTextSearch.search(terms, songIds.asSequence().mapNotNull { id ->
+            checkpoint()
+            get(id)?.let { SongTextSearch.Track(it.id, it.title, it.filename, it.artists, it.album.orEmpty()) }
+        }, limit)
 
     fun sort(songIds: List<String>, by: SortBy, reverse: Boolean): List<String> {
         val sensitive = symphony.settings.caseSensitiveSorting.value

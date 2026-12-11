@@ -46,9 +46,10 @@ fun PlaylistManageSongsDialog(
     var terms by remember { mutableStateOf("") }
     val songIds by remember(allSongIds, terms, selectedSongIds) {
         derivedStateOf {
-            context.symphony.groove.song.search(allSongIds, terms, limit = -1)
-                .map { it.entity }
-                .sortedBy { !selectedSongIds.contains(it) }
+            val matches = if (terms.isBlank()) allSongIds else {
+                context.symphony.groove.song.search(allSongIds, terms, limit = -1).map { it.entity }
+            }
+            matches.sortedBy { !selectedSongIds.contains(it) }
         }
     }
 
