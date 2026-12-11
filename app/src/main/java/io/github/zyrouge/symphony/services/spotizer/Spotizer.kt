@@ -12,7 +12,7 @@ import android.content.Context
  */
 class Spotizer(
     context: Context,
-    isTrackOnDevice: (SpotizerTrack) -> Boolean,
+    internal val isTrackOnDevice: (SpotizerTrack) -> Boolean,
     onDownloadCompleted: (() -> Unit)? = null,
 ) {
     val settings = SpotizerSettings(context)

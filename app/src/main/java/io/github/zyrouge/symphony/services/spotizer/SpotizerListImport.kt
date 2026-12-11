@@ -29,7 +29,7 @@ internal object SpotizerListImport {
         SourceLine(index + 1, line, track)
     }.toList()
 
-    private fun normalized(value: String?) = Normalizer.normalize(value.orEmpty(), Normalizer.Form.NFKC)
+    fun normalized(value: String?) = Normalizer.normalize(value.orEmpty(), Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace('’', '\'').replace(spaces, " ").trim()
 
     fun match(track: Track, results: List<SpotizerTrack>): Matches {

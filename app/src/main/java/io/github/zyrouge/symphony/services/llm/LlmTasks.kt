@@ -2,15 +2,8 @@ package io.github.zyrouge.symphony.services.llm
 
 import io.github.zyrouge.symphony.Symphony
 import org.json.JSONArray
-import org.json.JSONObject
 
 data class ChatTurn(val role: String, val content: String)
-
-sealed class DiscoverChatAction {
-    data class Ask(val reply: String) : DiscoverChatAction()
-    data class Search(val reply: String, val prompts: List<String>) : DiscoverChatAction()
-    data class Failed(val message: String) : DiscoverChatAction()
-}
 
 /**
  * Meaningful tasks built on top of LlmClient.
@@ -69,7 +62,7 @@ class LlmTasks(private val symphony: Symphony) {
     ): DiscoverChatAction {
         val extractor = ReplyStreamExtractor(onReplyDelta)
         val result = client.completeMessagesStreaming(
-            system = client.chatBehavior + "\n\n" + client.chatStructure,
+            system = client.chatBehavior + "\n\n" + client.chatStructure + "\n\n" + SPOTIZER_CHAT_STRUCTURE,
             messages = history.map { it.role to it.content },
             temperature = 0.7f,
             onDelta = { extractor.feed(it) },
@@ -77,34 +70,6 @@ class LlmTasks(private val symphony: Symphony) {
         return when (result) {
             is LlmClient.Result.Error -> DiscoverChatAction.Failed(result.message)
             is LlmClient.Result.Success -> parseChatAction(result.content)
-        }
-    }
-
-    /**
-     * Lenient parser: if the JSON is malformed, treat the whole response as a plain
-     * message so the chat never breaks.
-     */
-    private fun parseChatAction(text: String): DiscoverChatAction {
-        val start = text.indexOf('{')
-        val end = text.lastIndexOf('}')
-        if (start < 0 || end <= start) {
-            return DiscoverChatAction.Ask(text.trim().take(500))
-        }
-        return try {
-            val obj = JSONObject(text.substring(start, end + 1))
-            val reply = obj.optString("reply").ifBlank { "…" }
-            when (obj.optString("action")) {
-                "search" -> {
-                    val arr = obj.optJSONArray("prompts")
-                    val prompts = (0 until (arr?.length() ?: 0))
-                        .mapNotNull { i -> arr?.optString(i)?.takeIf { it.isNotBlank() } }
-                    if (prompts.isEmpty()) DiscoverChatAction.Ask(reply)
-                    else DiscoverChatAction.Search(reply, prompts)
-                }
-                else -> DiscoverChatAction.Ask(reply)
-            }
-        } catch (e: Exception) {
-            DiscoverChatAction.Ask(text.trim().take(500))
         }
     }
 

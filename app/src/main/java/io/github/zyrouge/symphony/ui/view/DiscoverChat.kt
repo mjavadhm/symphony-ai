@@ -55,6 +55,13 @@ import io.github.zyrouge.symphony.services.database.entities.promptList
 import io.github.zyrouge.symphony.services.llm.ChatTurn
 import io.github.zyrouge.symphony.services.llm.DiscoverChatAction
 import io.github.zyrouge.symphony.services.radio.Radio
+import io.github.zyrouge.symphony.services.spotizer.SpotizerChatResult
+import io.github.zyrouge.symphony.services.spotizer.searchSpotizerForChat
+import io.github.zyrouge.symphony.ui.view.spotizer.SpotizerChatResults
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import io.github.zyrouge.symphony.ui.components.AddToPlaylistDialog
 import io.github.zyrouge.symphony.ui.components.GlassSettingsScaffold
 import io.github.zyrouge.symphony.ui.components.GlassSurface
@@ -77,6 +84,7 @@ data class DiscoverChatRoute(
 private sealed class ChatItem {
     data class UserMsg(val text: String) : ChatItem()
     data class BotMsg(val text: String) : ChatItem()
+    data class OnlineResults(val text: String, val result: SpotizerChatResult) : ChatItem()
     data class BotResults(
         val text: String,
         val prompts: List<String>,
@@ -95,6 +103,8 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
     var editMix by remember { mutableStateOf<CustomMix?>(null) }
     var input by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+    var isRestoring by remember { mutableStateOf(route.sessionId >= 0 || route.editMixId >= 0) }
+    var isSearchingOnline by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
     var addToPlaylistFor by remember { mutableStateOf<List<String>?>(null) }
@@ -110,6 +120,15 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                 "\n[prompts: ${prompts.joinToString(" | ")}]" +
                 "\n[top results: ${titlesOf(songIds).joinToString("; ")}]"
 
+    fun onlineHistorySummary(reply: String, result: SpotizerChatResult): String = buildString {
+        appendLine(reply)
+        appendLine("[Latest verified Spotizer result]")
+        if (result.tracks.isEmpty()) appendLine("No tracks available")
+        result.tracks.forEachIndexed { index, track ->
+            appendLine("${index + 1}. ${track.title} | ${track.artist} | ${track.album.orEmpty()}")
+        }
+    }
+
     suspend fun ensureSession(firstText: String): Long {
         sessionId?.let { return it }
         val id = chatStore.insertSession(ChatSession(title = firstText.take(60)))
@@ -122,6 +141,7 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
         text: String,
         prompts: List<String> = emptyList(),
         songIds: List<String> = emptyList(),
+        onlineResult: SpotizerChatResult? = null,
     ) {
         val sid = sessionId ?: return
         chatStore.insertMessage(
@@ -129,11 +149,18 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                 sessionId = sid,
                 kind = kind,
                 text = text,
-                prompts = prompts.joinToString("\n"),
+                prompts = onlineResult?.let { Json.encodeToString(SpotizerChatResult.serializer(), it) }
+                    ?: prompts.joinToString("\n"),
                 songIds = songIds.joinToString("\n"),
             )
         )
         chatStore.touchSession(sid, System.currentTimeMillis())
+    }
+
+    suspend fun showOnlineResults(reply: String, result: SpotizerChatResult) {
+        items.add(ChatItem.OnlineResults(reply, result))
+        llmHistory.add(ChatTurn("assistant", onlineHistorySummary(reply, result)))
+        persist("online_results", reply, onlineResult = result)
     }
 
     // Restore the previous chat and/or the mix-editing context
@@ -154,6 +181,17 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                         llmHistory.add(
                             ChatTurn("assistant", historySummary(msg.text, prompts, songIds))
                         )
+                    }
+
+                    "online_results" -> {
+                        val result = runCatching { Json.decodeFromString(SpotizerChatResult.serializer(), msg.prompts) }.getOrNull()
+                        if (result != null) {
+                            items.add(ChatItem.OnlineResults(msg.text, result))
+                            llmHistory.add(ChatTurn("assistant", onlineHistorySummary(msg.text, result)))
+                        } else {
+                            items.add(ChatItem.BotMsg(msg.text))
+                            llmHistory.add(ChatTurn("assistant", msg.text))
+                        }
                     }
 
                     else -> {
@@ -185,47 +223,76 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                     )
                 }
         }
+        isRestoring = false
     }
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || isThinking) return
+        if (text.isEmpty() || isThinking || isRestoring) return
         input = ""
+        isThinking = true
+        streamingText = null
         items.add(ChatItem.UserMsg(text))
         llmHistory.add(ChatTurn("user", text))
         coroutineScope.launch {
-            ensureSession(text)
-            persist("user", text)
-            isThinking = true
-            streamingText = null
-            val action = context.symphony.llmTasks.discoverChat(llmHistory) { delta ->
-                streamingText = (streamingText ?: "") + delta
-            }
-            streamingText = null
-            when (action) {
-                is DiscoverChatAction.Failed -> items.add(
-                    ChatItem.BotMsg("⚠️ ${action.message}")
-                )
-
-                is DiscoverChatAction.Ask -> {
-                    items.add(ChatItem.BotMsg(action.reply))
-                    llmHistory.add(ChatTurn("assistant", action.reply))
-                    persist("bot", action.reply)
+            try {
+                ensureSession(text)
+                persist("user", text)
+                val latestOnline = items.filterIsInstance<ChatItem.OnlineResults>().lastOrNull()
+                val action = context.symphony.llmTasks.discoverChat(llmHistory.toList()) { delta ->
+                    streamingText = (streamingText ?: "") + delta
                 }
+                streamingText = null
+                when (action) {
+                    is DiscoverChatAction.Failed -> items.add(ChatItem.BotMsg("⚠️ ${action.message}"))
 
-                is DiscoverChatAction.Search -> {
-                    val songIds = runDiscoverSearch(context, action.prompts)
-                    items.add(ChatItem.BotResults(action.reply, action.prompts, songIds))
-                    llmHistory.add(
-                        ChatTurn(
-                            "assistant",
-                            historySummary(action.reply, action.prompts, songIds),
-                        )
-                    )
-                    persist("results", action.reply, action.prompts, songIds)
+                    is DiscoverChatAction.Ask -> {
+                        items.add(ChatItem.BotMsg(action.reply))
+                        llmHistory.add(ChatTurn("assistant", action.reply))
+                        persist("bot", action.reply)
+                    }
+
+                    is DiscoverChatAction.Search -> {
+                        val songIds = runDiscoverSearch(context, action.prompts)
+                        items.add(ChatItem.BotResults(action.reply, action.prompts, songIds))
+                        llmHistory.add(ChatTurn("assistant", historySummary(action.reply, action.prompts, songIds)))
+                        persist("results", action.reply, action.prompts, songIds)
+                    }
+
+                    is DiscoverChatAction.SearchOnline -> {
+                        isSearchingOnline = true
+                        val spotizer = context.symphony.spotizer
+                        val server = spotizer.settings.serverBaseUrl.value
+                        val result = withContext(Dispatchers.IO) {
+                            searchSpotizerForChat(
+                                action.candidates, action.count, server,
+                                lookup = { spotizer.client.searchTracks(it, limit = 15, server = server).results },
+                                onDevice = spotizer.isTrackOnDevice,
+                            )
+                        }
+                        if (server == spotizer.settings.serverBaseUrl.value) {
+                            showOnlineResults(action.reply, result)
+                        } else items.add(ChatItem.BotMsg("Spotizer server changed. Search again to refresh the list."))
+                    }
+
+                    is DiscoverChatAction.SelectOnline -> {
+                        val result = latestOnline?.result?.select(action.numbers)
+                        if (result != null && result.server == context.symphony.spotizer.settings.serverBaseUrl.value) {
+                            showOnlineResults(action.reply, result)
+                        } else {
+                            items.add(ChatItem.BotMsg("Select tracks from the latest Spotizer list, or search for a new list."))
+                        }
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                items.add(ChatItem.BotMsg("Couldn't finish this request. Try again."))
+            } finally {
+                streamingText = null
+                isSearchingOnline = false
+                isThinking = false
             }
-            isThinking = false
         }
     }
 
@@ -242,6 +309,7 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
             GlassSurface(modifier = Modifier.size(44.dp), shape = CircleShape) {
                 IconButton(
                     modifier = Modifier.size(44.dp),
+                    enabled = !isThinking && !isRestoring,
                     onClick = { showHistory = true },
                 ) {
                     Icon(Icons.AutoMirrored.Filled.List, "History")
@@ -250,6 +318,7 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
             GlassSurface(modifier = Modifier.size(44.dp), shape = CircleShape) {
                 IconButton(
                     modifier = Modifier.size(44.dp),
+                    enabled = !isThinking && !isRestoring,
                     onClick = {
                         items.clear()
                         llmHistory.clear()
@@ -280,8 +349,8 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                     item {
                         BotBubble(
                             "Tell me what you're in the mood for — a genre, a feeling, " +
-                                    "a moment. I'll dig through your library and we can " +
-                                    "refine it together."
+                                    "a moment. I'll dig through your library, or find tracks in Spotizer " +
+                                    "if you ask for downloads."
                         )
                     }
                 }
@@ -290,6 +359,10 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                         when (chatItem) {
                             is ChatItem.UserMsg -> UserBubble(chatItem.text)
                             is ChatItem.BotMsg -> BotBubble(chatItem.text)
+                            is ChatItem.OnlineResults -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BotBubble(chatItem.text)
+                                SpotizerChatResults(context, chatItem.result)
+                            }
                             is ChatItem.BotResults -> ResultsBlock(
                                 context,
                                 chatItem,
@@ -318,7 +391,7 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        "Thinking…",
+                                        if (isSearchingOnline) "Searching Spotizer…" else "Thinking…",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
@@ -360,7 +433,7 @@ fun DiscoverChatView(context: ViewContext, route: DiscoverChatRoute) {
                     IconButton(
                         modifier = Modifier.size(48.dp),
                         onClick = { send() },
-                        enabled = !isThinking,
+                        enabled = !isThinking && !isRestoring,
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, "Send")
                     }

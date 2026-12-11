@@ -16,10 +16,10 @@ data class ChatSession(
 data class ChatMessage(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sessionId: Long,
-    // "user" | "bot" | "results"
+    // "user" | "bot" | "results" | "online_results"
     val kind: String,
     val text: String,
-    // CLAP prompts, one per line (only for kind=results)
+    // CLAP prompts (results) or the verified catalog selection as JSON (online_results).
     @ColumnInfo(defaultValue = "") val prompts: String = "",
     // songIds, one per line (only for kind=results)
     @ColumnInfo(defaultValue = "") val songIds: String = "",
