@@ -10,10 +10,12 @@ import io.github.zyrouge.symphony.utils.KeyGenerator
 import io.github.zyrouge.symphony.utils.Logger
 import io.github.zyrouge.symphony.utils.mutate
 import io.github.zyrouge.symphony.utils.withCase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import java.io.FileNotFoundException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -25,6 +27,8 @@ class PlaylistRepository(private val symphony: Symphony) {
     }
 
     private val cache = ConcurrentHashMap<String, Playlist>()
+    private val edits = Any()
+    private var lastWrite: Job? = null
     internal val idGenerator = KeyGenerator.TimeIncremental()
     private val searcher = FuzzySearcher<String>(
         options = listOf(FuzzySearchOption({ v -> get(v)?.title?.let { compareString(it) } }))
@@ -140,19 +144,20 @@ class PlaylistRepository(private val symphony: Symphony) {
         path = null,
     )
 
-    fun add(playlist: Playlist) {
+    fun add(playlist: Playlist): Unit = synchronized(edits) {
         cache[playlist.id] = playlist
         _all.update {
             it + playlist.id
         }
         emitUpdateId()
         emitCount()
-        symphony.groove.coroutineScope.launch {
+        write {
             symphony.database.playlists.insert(playlist)
         }
+        Unit
     }
 
-    fun delete(id: String) {
+    fun delete(id: String): Unit = synchronized(edits) {
         Logger.error(
             "PlaylistRepository",
             "cache ${cache.containsKey(id)}"
@@ -167,13 +172,14 @@ class PlaylistRepository(private val symphony: Symphony) {
         }
         emitUpdateId()
         emitCount()
-        symphony.groove.coroutineScope.launch {
+        write {
             symphony.database.playlists.delete(id)
         }
+        Unit
     }
 
-    fun update(id: String, songIds: List<String>) {
-        val playlist = get(id) ?: return
+    fun update(id: String, songIds: List<String>): Unit = synchronized(edits) {
+        val playlist = get(id) ?: return@synchronized
         val updated = Playlist(
             id = id,
             title = playlist.title,
@@ -181,17 +187,70 @@ class PlaylistRepository(private val symphony: Symphony) {
             uri = playlist.uri,
             path = playlist.path,
         )
-        cache[id] = updated
-        emitUpdateId()
-        emitCount()
-        if (id == FAVORITE_PLAYLIST) {
-            _favorites.update {
-                songIds
-            }
-        }
-        symphony.groove.coroutineScope.launch {
+        publish(updated, songIds)
+        write {
             symphony.database.playlists.update(updated)
         }
+        Unit
+    }
+
+    /** Append unique songs while preserving stored paths for unavailable tracks. */
+    suspend fun appendSongs(id: String, songIds: List<String>): Int {
+        val saved = synchronized(edits) {
+            val playlist = get(id)?.takeIf { it.isNotLocal } ?: error("Playlist unavailable")
+            val existingIds = playlist.getSongIds(symphony).toSet()
+            val paths = songIds.distinct().filterNot(existingIds::contains).map { songId ->
+                symphony.groove.song.get(songId)?.path ?: error("Song unavailable")
+            }.distinct().filterNot(playlist.songPaths.toHashSet()::contains)
+            if (paths.isEmpty()) return@synchronized write {
+                val persisted = symphony.database.playlists.get(id)?.takeIf { it.isNotLocal }
+                    ?: error("Playlist unavailable")
+                val persistedIds = persisted.getSongIds(symphony).toSet()
+                val persistedPaths = persisted.songPaths.toSet()
+                check(songIds.all { songId ->
+                    songId in persistedIds || symphony.groove.song.get(songId)?.path?.let(persistedPaths::contains) == true
+                })
+                0
+            }
+            val updated = playlist.copy(songPaths = playlist.songPaths + paths)
+            publish(updated)
+            write {
+                try {
+                    check(symphony.database.playlists.update(updated) == 1) { "Playlist unavailable" }
+                    paths.size
+                } catch (e: Exception) {
+                    synchronized(edits) {
+                        if (cache[id] === updated) publish(playlist)
+                    }
+                    throw e
+                }
+            }
+        }
+        return saved.await().getOrThrow()
+    }
+
+    private fun publish(playlist: Playlist, songIds: List<String>? = null) {
+        cache[playlist.id] = playlist
+        if (playlist.id == FAVORITE_PLAYLIST) {
+            _favorites.value = songIds ?: playlist.getSongIds(symphony)
+        }
+        emitUpdateId()
+        emitCount()
+    }
+
+    // Called with edits held so the database receives changes in the same order as the cache.
+    private fun <T> write(block: suspend () -> T) = lastWrite.let { previous ->
+        symphony.groove.coroutineScope.async {
+            previous?.join()
+            try {
+                Result.success(block())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.error("PlaylistRepository", "write failed", e)
+                Result.failure(e)
+            }
+        }.also { lastWrite = it }
     }
 
     // NOTE: maybe we shouldn't use groove's coroutine scope?
@@ -224,13 +283,14 @@ class PlaylistRepository(private val symphony: Symphony) {
         }
     }
 
-    fun renamePlaylist(playlist: Playlist, title: String) {
-        val renamed = playlist.withTitle(title)
+    fun renamePlaylist(playlist: Playlist, title: String): Unit = synchronized(edits) {
+        val renamed = get(playlist.id)?.withTitle(title) ?: return@synchronized
         cache[playlist.id] = renamed
         emitUpdateId()
-        symphony.groove.coroutineScope.launch {
+        write {
             symphony.database.playlists.update(renamed)
         }
+        Unit
     }
 
     internal fun onScanFinish() {

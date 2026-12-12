@@ -19,15 +19,18 @@ internal object SongTextSearch {
     private val marks = Regex("\\p{M}+")
     private val separators = Regex("[^\\p{L}\\p{N}]+")
     private val versionSuffix = Regex("""\s*(?:\([^()]*\)|\[[^\[\]]*\])\s*$""")
+    private const val EXACT_QUALIFIED_TITLE = 950
 
     private fun literal(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(spaces, " ").trim()
 
-    private fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKD)
+    fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKD)
         .lowercase(Locale.ROOT)
         .replace('ي', 'ی').replace('ى', 'ی').replace('ك', 'ک')
         .replace("ـ", "").replace("'", "").replace("’", "")
         .replace(marks, "").replace(separators, " ").trim()
+
+    fun isExactMatch(result: FuzzyResultEntity<String>) = result.score >= EXACT_QUALIFIED_TITLE
 
     fun search(query: String, tracks: Sequence<Track>, limit: Int = -1): List<FuzzyResultEntity<String>> {
         val normalized = normalize(query)
@@ -57,7 +60,7 @@ internal object SongTextSearch {
 
         return when {
             stem == query || filename == query -> 960
-            query in combined -> 950
+            query in combined -> EXACT_QUALIFIED_TITLE
             query.length >= 4 && title.replace(" ", "") == query.replace(" ", "") -> 930
             title.startsWith("$query ") -> 910
             " $query " in " $title " -> 900

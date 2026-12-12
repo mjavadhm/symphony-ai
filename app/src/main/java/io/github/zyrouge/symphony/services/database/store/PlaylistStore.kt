@@ -18,6 +18,9 @@ interface PlaylistStore {
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun delete(playlistId: String): Int
 
+    @Query("SELECT * FROM playlists WHERE id = :playlistId")
+    suspend fun get(playlistId: String): Playlist?
+
     @Query("SELECT * FROM playlists")
     suspend fun entries(): Map<@MapColumn("id") String, Playlist>
 }

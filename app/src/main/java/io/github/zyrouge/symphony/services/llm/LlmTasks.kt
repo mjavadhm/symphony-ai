@@ -58,12 +58,18 @@ class LlmTasks(private val symphony: Symphony) {
 
     suspend fun discoverChat(
         history: List<ChatTurn>,
+        libraryContext: String? = null,
+        onDeviceControls: Boolean = true,
         onReplyDelta: (String) -> Unit = {},
     ): DiscoverChatAction {
         val extractor = ReplyStreamExtractor(onReplyDelta)
+        val messages = if (libraryContext == null) history else {
+            history.dropLast(1) + ChatTurn("assistant", libraryContext) + history.takeLast(1)
+        }
         val result = client.completeMessagesStreaming(
-            system = client.chatBehavior + "\n\n" + client.chatStructure + "\n\n" + SPOTIZER_CHAT_STRUCTURE,
-            messages = history.map { it.role to it.content },
+            system = client.chatBehavior + "\n\n" + client.chatStructure + "\n\n" + SPOTIZER_CHAT_STRUCTURE +
+                    if (onDeviceControls) "\n\n" + LIBRARY_CHAT_STRUCTURE else "",
+            messages = messages.map { it.role to it.content },
             temperature = 0.7f,
             onDelta = { extractor.feed(it) },
         )

@@ -110,6 +110,25 @@ class RadioQueue(private val symphony: Symphony) {
         songIds: List<String>,
         index: Int? = null,
         options: Radio.PlayOptions = Radio.PlayOptions(),
+    ) = insert(songIds, index, options, prepareIfIdle = true)
+
+    /** Queue songs without changing playback, including while a track is preparing. */
+    fun enqueue(songIds: List<String>, next: Boolean) {
+        if (songIds.isEmpty()) return
+        val index = if (next) (currentSongIndex + 1).coerceIn(0, currentQueue.size) else null
+        insert(
+            songIds,
+            index,
+            Radio.PlayOptions(index = currentSongIndex.coerceAtLeast(0), autostart = false),
+            prepareIfIdle = !symphony.radio.hasStagedPlayer && !symphony.moods.attached,
+        )
+    }
+
+    private fun insert(
+        songIds: List<String>,
+        index: Int?,
+        options: Radio.PlayOptions,
+        prepareIfIdle: Boolean,
     ) {
         index?.let {
             originalQueue.addAll(it, songIds)
@@ -121,7 +140,7 @@ class RadioQueue(private val symphony: Symphony) {
             originalQueue.addAll(songIds)
             currentQueue.addAll(songIds)
         }
-        afterAdd(options)
+        afterAdd(options, prepareIfIdle)
     }
 
     fun add(
@@ -130,8 +149,8 @@ class RadioQueue(private val symphony: Symphony) {
         options: Radio.PlayOptions = Radio.PlayOptions(),
     ) = add(listOf(songId), index, options)
 
-    private fun afterAdd(options: Radio.PlayOptions) {
-        if (!symphony.radio.hasPlayer) {
+    private fun afterAdd(options: Radio.PlayOptions, prepareIfIdle: Boolean = true) {
+        if (prepareIfIdle && !symphony.radio.hasPlayer) {
             symphony.radio.play(options)
         }
         symphony.radio.onUpdate.dispatch(Radio.Events.Queue.Modified)

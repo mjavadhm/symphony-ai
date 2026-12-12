@@ -60,6 +60,7 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
     private val autoplaySession = AutoplaySession()
 
     val hasPlayer get() = player?.usable == true
+    internal val hasStagedPlayer get() = hasPlayer || player?.state == RadioPlayer.State.Preparing
     val isPlaying get() = player?.isPlaying == true
     internal val moodListeningMs get() = player?.activelyPlayedMs ?: 0L
     val currentPlaybackPosition get() = player?.playbackPosition
@@ -103,7 +104,8 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
         stopCurrentSong(reason)
         val song = queue.getSongIdAt(options.index)?.let { symphony.groove.song.get(it) }
         if (song == null) {
-            onSongFinish(SongFinishSource.Exception)
+            if (queue.hasSongAt(options.index)) queue.remove(options.index, restartPlayback = false)
+            onSongFinish(SongFinishSource.Exception, allowAutostart = options.autostart)
             return
         }
         try {
@@ -137,16 +139,17 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
                 onSongFinish(SongFinishSource.Finish)
             }
             player!!.setOnErrorListener { what, extra ->
+                val allowAutostart = options.autostart || player?.hasPlayedOnce == true
                 Logger.warn(
                     "Radio",
                     "skipping song ${queue.currentSongId} (${queue.currentSongIndex}) due to $what + $extra"
                 )
                 when {
                     // happens when change playback params fail, we skip it since its non-critical
-                    what == 1 && extra == -22 -> onSongFinish(SongFinishSource.Finish)
+                    what == 1 && extra == -22 && allowAutostart -> onSongFinish(SongFinishSource.Finish)
                     else -> {
                         queue.remove(queue.currentSongIndex, restartPlayback = false)
-                        onSongFinish(SongFinishSource.Exception)
+                        onSongFinish(SongFinishSource.Exception, allowAutostart)
                     }
                 }
             }
@@ -160,7 +163,7 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
                 err,
             )
             queue.remove(queue.currentSongIndex, restartPlayback = false)
-            onSongFinish(SongFinishSource.Exception)
+            onSongFinish(SongFinishSource.Exception, allowAutostart = options.autostart)
         }
     }
 
@@ -404,7 +407,7 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
         Exception,
     }
 
-    private fun onSongFinish(source: SongFinishSource) {
+    private fun onSongFinish(source: SongFinishSource, allowAutostart: Boolean = true) {
         stopCurrentSong(if (source == SongFinishSource.Finish) "end" else "error")
         if (queue.isEmpty()) {
             queue.currentSongIndex = -1
@@ -412,7 +415,7 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
         }
         if (symphony.moods.attached) {
             if (source == SongFinishSource.Exception) {
-                play(PlayOptions(queue.currentSongIndex), reason = "error")
+                play(PlayOptions(queue.currentSongIndex, autostart = allowAutostart), reason = "error")
             } else if (pauseOnCurrentSongEnd) {
                 setPauseOnCurrentSongEnd(false)
                 if (queue.hasSongAt(queue.currentSongIndex + 1)) play(PlayOptions(queue.currentSongIndex + 1, autostart = false), reason = "end")
@@ -433,7 +436,7 @@ class Radio(private val symphony: Symphony) : Symphony.Hooks {
             autostart = false
             setPauseOnCurrentSongEnd(false)
         }
-        play(PlayOptions(nextSongIndex, autostart = autostart))
+        play(PlayOptions(nextSongIndex, autostart = autostart && allowAutostart))
     }
 
     internal fun startSongRadio(songId: String) {
