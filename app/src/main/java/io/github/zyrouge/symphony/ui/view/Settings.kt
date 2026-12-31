@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsBackupRestore
+import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +57,7 @@ import io.github.zyrouge.symphony.ui.view.settings.AppearanceSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.DuplicateSongsSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.GrooveSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.HomePageSettingsViewRoute
+import io.github.zyrouge.symphony.ui.view.settings.MdxTestViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.MiniPlayerSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.NowPlayingSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.PlayerSettingsViewRoute
@@ -243,6 +245,12 @@ fun SettingsView(context: ViewContext, route: SettingsViewRoute) {
                                 onClick = {
                                     context.navController.navigate(RecommendationSettingsRoute)
                                 },
+                            )
+                            SettingsGlassDivider()
+                            SettingsSimpleTile(
+                                icon = { Icon(Icons.Filled.Waves, null) },
+                                title = { Text("MDX-Net HQ3 Test") },
+                                onClick = { context.navController.navigate(MdxTestViewRoute) },
                             )
                             SettingsGlassDivider()
                             SettingsSimpleTile(
