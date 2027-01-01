@@ -72,9 +72,9 @@ class DjPlannerTest {
         val a = deck(60)
         val b = deck(60, 35)
         for (style in MixStyle.values()) {
-            val p = DjPlanner.plan(a, b, 12.25f, 20.5f, 0, 0, style)
+            val p = DjPlanner.plan(a, b, 48.25f, 20.5f, 0, 0, style)
             assertEquals(style, p.style)
-            assertEquals(12.25f, p.a)
+            assertEquals(48.25f, p.a)
             assertEquals(20.5f, p.b)
             assertTrue(!p.quick && !p.synced)
             for (i in 0..7) {

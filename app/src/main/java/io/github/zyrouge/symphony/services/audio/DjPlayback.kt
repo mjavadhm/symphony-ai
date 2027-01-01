@@ -177,9 +177,11 @@ internal class StereoEcho(val frames: Int) {
     }
 }
 
-internal suspend fun playDjMix(
-    a: Deck, b: Deck, timeline: DjTimeline, from: Float,
-    levels: () -> List<Float>, position: (Float) -> Unit,
+// Playback and offline scoring share the complete signal path, including
+// stretching, wrap fades, delay feedback, gain smoothing and PCM saturation.
+internal suspend fun renderDjMix(
+    a: Deck, b: Deck, timeline: DjTimeline, from: Float, untilSeconds: Float,
+    levels: () -> List<Float>, emit: suspend (ShortArray, Int, Long) -> Unit,
 ) {
     val plan = timeline.plan
     val end = (timeline.duration * DJ_RATE).roundToLong()
@@ -190,6 +192,69 @@ internal suspend fun playDjMix(
     val echo = if (plan.style == MixStyle.ECHO) {
         StereoEcho((DJ_RATE * 30f / (plan.bpmA.takeIf { it > 0f } ?: 120f)).roundToInt())
     } else null
+    val stop = min(end, (untilSeconds * DJ_RATE).roundToLong())
+    StemReader(a.stems).use { left -> StemReader(b.stems).use { right ->
+        val pcm = ShortArray(HOP * 2)
+        val gains = FloatArray(8)
+        val delta = FloatArray(8)
+        var cursor = start
+        while (cursor < stop) {
+            currentCoroutineContext().ensureActive()
+            val boundary = if (cursor < entry) entry else if (cursor < exit) exit else end
+            val looping = loop > 0 && cursor in entry until exit
+            val phase = if (looping) (cursor - entry) % loop else 0L
+            val remaining = if (looping) loop - phase else Long.MAX_VALUE
+            val count = minOf(HOP.toLong(), boundary - cursor, stop - cursor, remaining).toInt()
+            val t = (cursor - entry).toFloat() / DJ_RATE
+            val hasA = cursor < exit
+            val hasB = cursor >= entry
+            if (hasA) {
+                val source = if (looping) (plan.a * DJ_RATE).roundToLong() + phase
+                    else (timeline.startA * DJ_RATE).roundToLong() + cursor
+                left.read(source, count, false)
+            }
+            if (hasB) right.read((plan.b * DJ_RATE).roundToLong() +
+                (timeline.bOffset(t) * DJ_RATE).roundToLong(), count, plan.speed != 1f)
+            val volume = levels()
+            for (i in 0..7) {
+                val progress = (t + count.toFloat() / DJ_RATE) / plan.duration
+                val gain = transitionGain(i, progress, plan.duration, plan.quick, plan.style) * volume[i]
+                delta[i] = (gain - gains[i]) / count
+            }
+            for (i in 0 until count) {
+                for (s in 0..7) gains[s] += delta[s]
+                val edge = if (looping) {
+                    val head = if (cursor - entry >= loop) phase + i else loop
+                    min(1f, min(head, remaining - i) / 132f)
+                } else 1f
+                for (c in 0..1) {
+                    val j = i * 2 + c
+                    var value = 0f
+                    for (s in 0..3) {
+                        if (hasA) value += left.audio[s][j] * gains[s] * edge
+                        if (hasB) value += right.audio[s][j] * gains[s + 4]
+                    }
+                    if (echo != null && cursor + i >= entry - echo.frames && cursor + i < exit + 10L * echo.frames) {
+                        val send = if (hasA) left.audio[3][j] * gains[3] +
+                            0.4f * left.audio[2][j] * gains[2] + 0.2f * left.audio[0][j] * gains[0] else 0f
+                        value += echo.sample(send)
+                    }
+                    val fade = min(1f, (end - cursor - i) / 2205f)
+                    pcm[j] = (value * 0.82f * fade).toPcm()
+                }
+            }
+            emit(pcm, count, cursor - entry)
+            cursor += count
+        }
+    } }
+}
+
+internal suspend fun playDjMix(
+    a: Deck, b: Deck, timeline: DjTimeline, from: Float,
+    levels: () -> List<Float>, position: (Float) -> Unit,
+) {
+    val end = (timeline.duration * DJ_RATE).roundToLong()
+    val start = (from * DJ_RATE).roundToLong().coerceIn(0, end)
     val stereo = AudioFormat.CHANNEL_OUT_STEREO
     val encoding = AudioFormat.ENCODING_PCM_16BIT
     val track = AudioTrack.Builder()
@@ -200,78 +265,27 @@ internal suspend fun playDjMix(
         .setBufferSizeInBytes(max(16384, AudioTrack.getMinBufferSize(DJ_RATE, stereo, encoding)))
         .setTransferMode(AudioTrack.MODE_STREAM).build()
     try {
-        StemReader(a.stems).use { left -> StemReader(b.stems).use { right ->
-            val pcm = ShortArray(HOP * 2)
-            val gains = FloatArray(8)
-            val delta = FloatArray(8)
-            var cursor = start
-            var lastUpdate = -DJ_RATE.toLong()
-            fun played() = start + (track.playbackHeadPosition.toLong() and 0xffffffffL)
-            track.play()
-            while (cursor < end) {
+        var lastUpdate = -DJ_RATE.toLong()
+        fun played() = start + (track.playbackHeadPosition.toLong() and 0xffffffffL)
+        track.play()
+        renderDjMix(a, b, timeline, from, timeline.duration, levels) { pcm, count, _ ->
+            var sent = 0
+            while (sent < count * 2) {
                 currentCoroutineContext().ensureActive()
-                val boundary = if (cursor < entry) entry else if (cursor < exit) exit else end
-                val looping = loop > 0 && cursor in entry until exit
-                val phase = if (looping) (cursor - entry) % loop else 0L
-                val remaining = if (looping) loop - phase else Long.MAX_VALUE
-                val count = minOf(HOP.toLong(), boundary - cursor, end - cursor, remaining).toInt()
-                val t = (cursor - entry).toFloat() / DJ_RATE
-                val hasA = cursor < exit
-                val hasB = cursor >= entry
-                if (hasA) {
-                    val source = if (looping) (plan.a * DJ_RATE).roundToLong() + phase
-                        else (timeline.startA * DJ_RATE).roundToLong() + cursor
-                    left.read(source, count, false)
-                }
-                if (hasB) right.read((plan.b * DJ_RATE).roundToLong() +
-                    (timeline.bOffset(t) * DJ_RATE).roundToLong(), count, plan.speed != 1f)
-                val volume = levels()
-                for (i in 0..7) {
-                    val progress = (t + count.toFloat() / DJ_RATE) / plan.duration
-                    val gain = transitionGain(i, progress, plan.duration, plan.quick, plan.style) * volume[i]
-                    delta[i] = (gain - gains[i]) / count
-                }
-                for (i in 0 until count) {
-                    for (s in 0..7) gains[s] += delta[s]
-                    val edge = if (looping) {
-                        val head = if (cursor - entry >= loop) phase + i else loop
-                        min(1f, min(head, remaining - i) / 132f)
-                    } else 1f
-                    for (c in 0..1) {
-                        val j = i * 2 + c
-                        var value = 0f
-                        for (s in 0..3) {
-                            if (hasA) value += left.audio[s][j] * gains[s] * edge
-                            if (hasB) value += right.audio[s][j] * gains[s + 4]
-                        }
-                        if (echo != null && cursor + i >= entry - echo.frames && cursor + i < exit + 10L * echo.frames) {
-                            val send = if (hasA) left.audio[3][j] * gains[3] +
-                                0.4f * left.audio[2][j] * gains[2] + 0.2f * left.audio[0][j] * gains[0] else 0f
-                            value += echo.sample(send)
-                        }
-                        val fade = min(1f, (end - cursor - i) / 2205f)
-                        pcm[j] = (value * 0.82f * fade).toPcm()
-                    }
-                }
-                var sent = 0
-                while (sent < count * 2) {
-                    currentCoroutineContext().ensureActive()
-                    val n = track.write(pcm, sent, count * 2 - sent, AudioTrack.WRITE_BLOCKING)
-                    check(n > 0) { "Playback error ($n)" }
-                    sent += n
-                }
-                cursor += count
-                val now = played()
-                if (now - lastUpdate >= DJ_RATE / 15) {
-                    position(now.toFloat() / DJ_RATE)
-                    lastUpdate = now
-                }
+                val n = track.write(pcm, sent, count * 2 - sent, AudioTrack.WRITE_BLOCKING)
+                check(n > 0) { "Playback error ($n)" }
+                sent += n
             }
-            while (played() < end) {
-                position(played().toFloat() / DJ_RATE)
-                delay(25)
+            val now = played()
+            if (now - lastUpdate >= DJ_RATE / 15) {
+                position(now.toFloat() / DJ_RATE)
+                lastUpdate = now
             }
-        } }
+        }
+        while (played() < end) {
+            position(played().toFloat() / DJ_RATE)
+            delay(25)
+        }
     } finally {
         track.release()
     }

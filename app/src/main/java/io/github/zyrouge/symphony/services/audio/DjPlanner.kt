@@ -19,20 +19,25 @@ internal data class MixPlan(
     val bpmA: Float, val bpmB: Float, val synced: Boolean, val quick: Boolean = false,
     val style: MixStyle = MixStyle.DRUMS,
 ) {
+    val measuredBars get() = if (bpmA > 0) duration * bpmA / 240f else 0f
     val loopSeconds get() = min(duration / 2, 240f / (if (bpmA > 0) bpmA else 120f))
     val endB get() = b + duration * speed
     val lead get() = min(10f, a)
 }
 
+internal val DjTrack.exitStart get() = seconds * 0.75f
+internal val DjTrack.exitLimit get() = max(exitStart, seconds - 2f)
+
 internal object DjPlanner {
-    private data class Cue(val at: Float, val bpm: Float, val strength: Float)
+    private data class Cue(val at: Float, val bpm: Float, val strength: Float, val grid: Boolean? = null)
 
     // A zero radius pins an exact manual cue. A negative radius searches the whole track.
     private fun cues(deck: Deck, center: Float, radius: Int, incoming: Boolean, style: MixStyle?): List<Cue> {
         val x = deck.analysis
-        val last = (deck.track.seconds - 2f).coerceAtLeast(0f)
-        val pin = center.coerceIn(0f, last)
-        val from = if (radius < 0) 0f else max(0f, pin - radius)
+        val first = if (!incoming && style != null) deck.track.exitStart else 0f
+        val last = max(first, deck.track.seconds - 2f)
+        val pin = center.coerceIn(first, last)
+        val from = if (radius < 0) first else max(first, pin - radius)
         val to = if (radius < 0) last else min(last, pin + radius)
         val times = mutableListOf<Cue>()
         val tempos = mutableMapOf<Int, Float>()
@@ -131,14 +136,15 @@ internal object DjPlanner {
             hits >= beats * 0.5f && endHits >= beats * 0.20f && accents >= bars * 0.20f
         val score = c.strength + phrase + accents / bars + min(1f, room / 8) -
             (if (energy < 0.12f) 2f else 0f)
-        return Region(c, length, energy, score, reliable, breath < 0.18f)
+        return Region(c, length, energy, score, c.grid ?: reliable, breath < 0.18f)
     }
 
     private fun Float.estimatedTempo() = if (this > 0) this else 120f
 
-    fun plan(a: Deck, b: Deck, startA: Float, startB: Float, radius: Int, bars: Int, style: MixStyle? = null): MixPlan {
-        val first = cues(a, startA, radius, false, style)
-        val second = cues(b, startB, radius, true, style)
+    fun plan(a: Deck, b: Deck, startA: Float, startB: Float, radius: Int, bars: Int, style: MixStyle? = null,
+             smart: SmartDj? = null, onPick: (Suggestion) -> Unit = {}): MixPlan {
+        val first = if (smart != null) emptyList() else cues(a, startA, radius, false, style)
+        val second = if (smart != null) emptyList() else cues(b, startB, radius, true, style)
         var bestScore = Float.NEGATIVE_INFINITY
         var best: MixPlan? = null
         // Single-beat handoff for uncertain timing. Start B just before the
@@ -163,18 +169,31 @@ internal object DjPlanner {
         // Rank every detected onset and phrase edge for this technique before
         // narrowing the pairwise comparison. No preselected song excerpts.
         fun regions(deck: Deck, cues: List<Cue>, n: Int, incoming: Boolean): List<Region> {
-            val ranked = cues.map { region(deck, it, n, incoming, style) }
+            val candidates = smart?.markers(incoming, if (incoming) startB else startA, radius, n)
+                ?.map { Cue(it.time, it.tempo, it.strength, it.trusted) } ?: cues
+            val ranked = candidates.map { region(deck, it, n, incoming, style) }
                 .sortedByDescending { it.score + if (it.reliable) 1.5f else 0f }
             val result = mutableListOf<Region>()
+            // Keep local alternatives even when a whole-song search finds many
+            // stronger boundaries elsewhere. The pair score can reverse that order.
+            if (smart != null && radius < 0) {
+                val center = if (incoming) startB else startA
+                for (window in listOf(8, 20, 45)) {
+                    for (r in ranked.asSequence().filter { abs(it.cue.at - center) <= window }.take(4)) {
+                        if (result.none { abs(it.cue.at - r.cue.at) < 0.3f }) result.add(r)
+                    }
+                }
+            }
             for (r in ranked) {
                 if (result.none { abs(it.cue.at - r.cue.at) < 0.3f }) result.add(r)
-                if (result.size == 96) break
+                if (result.size == (if (smart == null) 96 else 40)) break
             }
             return result
         }
         val lengths = when {
             style == MixStyle.ECHO -> listOf(1)
             bars != 0 -> listOf(bars)
+            smart != null -> listOf(2, 4, 8, 16, 32)
             style == MixStyle.LOOP -> listOf(4, 8)
             else -> listOf(2, 4, 8)
         }
@@ -190,15 +209,41 @@ internal object DjPlanner {
                 val speed = if (sync) ratio else 1f
                 val requested = n * 240f / left.bpm.estimatedTempo()
                 val available = min(out.length, (b.track.seconds - right.at) / speed)
-                val length = if (!sync && bars == 0 && style != MixStyle.ECHO)
+                val length = if (smart == null && !sync && bars == 0 && style != MixStyle.ECHO)
                     min(available, 4 * 240f / left.bpm.estimatedTempo()) else available
-                val score = out.score + into.score - abs(out.energy - into.energy) * 2 -
-                    (if (sync) abs(speed - 1) * 12 else 3f) + (if (n == 4) 0.4f else 0f) -
+                // Don't relabel a truncated long transition as a full phrase.
+                if (smart != null && bars == 0 && n > 2 && length + 0.05f < requested) continue
+                val baseScore = out.score + into.score - abs(out.energy - into.energy) * 2 -
+                    (if (sync) abs(speed - 1) * 12 else 3f) + (if (smart == null && n == 4) 0.4f else 0f) -
                     5f * (1f - length / requested) - (if (left.at < 5f) 2f else 0f) -
                     (if (b.track.seconds - right.at - length * speed < 5f) 2f else 0f)
+                val mix = MixPlan(left.at, right.at, length, speed, left.bpm, right.bpm, sync, style = style ?: MixStyle.DRUMS)
+                val aligned = out.reliable && into.reliable
+                val harmony = smart?.harmony(mix)
+                val vocal = style == MixStyle.CARRY || style == MixStyle.ACAPELLA
+                val score = if (smart == null) baseScore else {
+                    val tonal = ((harmony ?: 0.4f) - 0.5f) * when {
+                        vocal -> 7f
+                        style == MixStyle.ECHO -> 0.5f
+                        else -> 2f
+                    }
+                    val rhythm = when {
+                        style == MixStyle.ECHO -> 2.5f
+                        sync -> 1f
+                        else -> -2f - abs(left.bpm - right.bpm) / 15
+                    }
+                    val span = log2(n / 2f)
+                    val smooth = when {
+                        sync -> 0.42f * span
+                        ratio !in 0.97f..1.03f -> -0.75f * span
+                        else -> -0.1f * span
+                    }
+                    baseScore + tonal + rhythm + smooth + (if (aligned) 0.7f else 0f)
+                }
+                if (smart != null) onPick(Suggestion(mix, score, harmony, aligned))
                 if (score > bestScore) {
                     bestScore = score
-                    best = MixPlan(left.at, right.at, length, speed, left.bpm, right.bpm, sync, style = style ?: MixStyle.DRUMS)
+                    best = mix
                 }
             }
         }

@@ -112,11 +112,69 @@ internal fun DjLabView(context: ViewContext, model: DjLabModel) {
                     style = MaterialTheme.typography.bodySmall)
             }
             if (mix != null) {
-                Text("Transition style", style = MaterialTheme.typography.titleMedium)
+                if (s.picks.isEmpty()) {
+                    FilledTonalButton(onClick = model::smart, enabled = idle, modifier = Modifier.fillMaxWidth()) {
+                        Text("Smart DJ · Find top 10")
+                    }
+                    Text("Beat This! · Local phrase and harmony analysis saved on this device.",
+                        style = MaterialTheme.typography.bodySmall)
+                } else {
+                    var compareStyles by remember(s.picks) { mutableStateOf(false) }
+                    val visiblePicks = if (compareStyles) s.stylePicks else s.picks
+                    Text("Smart DJ", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!compareStyles, { compareStyles = false }, label = { Text("Top ${s.picks.size}") })
+                        FilterChip(compareStyles, { compareStyles = true }, label = { Text("Best by style") })
+                    }
+                    Text("Tap to play. Score combines musical fit (55%) and rendered audio (45%).",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (s.gains != s.scoredGains) {
+                        TextButton(enabled = idle, onClick = model::smart) { Text("Levels changed · Re-score mixes") }
+                    }
+                    if (s.picks.size < 10) Text("Fewer distinct transitions fit these cue limits.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (s.playing) TextButton(onClick = model::pause) { Text("Pause preview") }
+                    visiblePicks.forEachIndexed { index, pick ->
+                        val p = pick.mix
+                        val timing = when {
+                            p.synced -> "Beat matched"
+                            p.style == MixStyle.ECHO && pick.aligned -> "Bar aligned"
+                            else -> "Free timing"
+                        }
+                        val tone = when {
+                            pick.harmony == null -> "No tonal estimate"
+                            pick.harmony >= 0.65f -> "Strong tonal fit"
+                            pick.harmony >= 0.42f -> "Moderate tonal fit"
+                            else -> "Weak tonal fit"
+                        }
+                        FilterChip(selected = p == mix, enabled = idle, onClick = {
+                                if (context.symphony.radio.isPlaying) context.symphony.radio.pauseInstant()
+                                model.audition(pick)
+                            },
+                            modifier = Modifier.fillMaxWidth(), label = {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${index + 1}  ${p.style.label}", Modifier.weight(1f))
+                                        Text("%.1f / 100".format(pick.score), fontWeight = FontWeight.Bold)
+                                    }
+                                    Text("${clock(p.a)} → ${clock(p.b)}  ·  ${clock(p.duration)} blend  ·  Audio ${pick.audioScore.roundToInt()}/100",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    val span = if (p.measuredBars >= 1f) "≈${p.measuredBars.roundToInt()} bars · " else ""
+                                    Text("$span$timing · $tone", style = MaterialTheme.typography.bodySmall)
+                                }
+                            })
+                    }
+                }
+                if (s.radius != -1 || s.bars != 0) {
+                    FilledTonalButton(onClick = model::autoSearch, enabled = idle, modifier = Modifier.fillMaxWidth()) {
+                        Text("Smart DJ · Search all times and lengths")
+                    }
+                }
+                Text("Manual styles", style = MaterialTheme.typography.titleMedium)
                 MixStyle.values().toList().chunked(2).forEach { pair ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         pair.forEach { mode ->
-                            FilterChip(selected = s.style == mode, onClick = { model.selectStyle(mode) },
+                            FilterChip(selected = s.picks.isEmpty() && s.style == mode, onClick = { model.selectStyle(mode) },
                                 enabled = idle, modifier = Modifier.weight(1f),
                                 label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) })
                         }
@@ -125,7 +183,7 @@ internal fun DjLabView(context: ViewContext, model: DjLabModel) {
                 Text(s.style.hint, style = MaterialTheme.typography.bodySmall)
                 PlayerPanel(s, model, context)
                 Text("Find a transition", style = MaterialTheme.typography.titleMedium)
-                Text("Anywhere searches both full songs for each style. Exact keeps both start times.", style = MaterialTheme.typography.bodySmall)
+                Text("A starts in the final quarter. Anywhere searches all of B. Smart DJ Auto compares 2–32 bars. Exact pins both cues.", style = MaterialTheme.typography.bodySmall)
                 Choices(listOf(-1, 45, 20, 8, 0), s.radius, idle,
                     { when (it) { -1 -> "Anywhere"; 0 -> "Exact"; else -> "±${it}s" } }) { radius ->
                     model.adjust {
@@ -133,7 +191,7 @@ internal fun DjLabView(context: ViewContext, model: DjLabModel) {
                         else it.copy(radius = radius)
                     }
                 }
-                if (s.style != MixStyle.ECHO) Choices(listOf(0, 2, 4, 8, 16, 32), s.bars, idle,
+                if (s.picks.isNotEmpty() || s.style != MixStyle.ECHO) Choices(listOf(0, 2, 4, 8, 16, 32), s.bars, idle,
                     { if (it == 0) "Auto" else "$it bars" }) { bars -> model.adjust { it.copy(bars = bars) } }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(enabled = idle, onClick = {
@@ -141,7 +199,7 @@ internal fun DjLabView(context: ViewContext, model: DjLabModel) {
                     }) { Text("Swap A / B") }
                     TextButton(enabled = idle, onClick = {
                         model.adjust { it.copy(radius = -1, bars = 0,
-                            a = it.a?.copy(cue = min(90f, it.a.deck!!.track.seconds * 0.62f)),
+                            a = it.a?.copy(cue = it.a.deck!!.track.exitStart),
                             b = it.b?.copy(cue = min(20f, it.b.deck!!.track.seconds * 0.1f))) }
                     }) { Text("Reset auto mix") }
                 }
@@ -186,21 +244,24 @@ private fun DeckPanel(
                 val length = if (index == 0 && mix?.style == MixStyle.LOOP) mix.loopSeconds
                     else (mix?.duration ?: 0f) * if (index == 0) 1f else mix?.speed ?: 1f
                 var drag by remember(track.id, slot.cue) { mutableStateOf<Float?>(null) }
-                val cue = drag ?: slot.cue
+                val low = if (index == 0) track.exitStart else 0f
+                val high = if (index == 0) track.exitLimit else track.seconds - 2f
+                val cue = (drag ?: slot.cue).coerceIn(low, high)
                 Text("${clock(track.seconds)}  ·  ${bpm(track.bpm)}  ·  ${track.musicalKey}",
                     style = MaterialTheme.typography.bodySmall)
                 Waveform(deck, ink, at, length, cue, radius)
+                if (index == 0) Text("Final quarter · from ${clock(low)}", style = MaterialTheme.typography.labelSmall)
                 Text("Cue ${clock(cue)}    Mix ${clock(at)} – ${clock(at + length)}",
                     style = MaterialTheme.typography.labelMedium, color = ink)
                 if (radius == 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onCue(max(0f, cue - 0.05f)) }, enabled = enabled) { Text("−50 ms") }
+                        TextButton(onClick = { onCue(max(low, cue - 0.05f)) }, enabled = enabled) { Text("−50 ms") }
                         Text("%.2f s".format(cue), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                        TextButton(onClick = { onCue(min(track.seconds - 2, cue + 0.05f)) }, enabled = enabled) { Text("+50 ms") }
+                        TextButton(onClick = { onCue(min(high, cue + 0.05f)) }, enabled = enabled) { Text("+50 ms") }
                     }
                 }
                 Slider(value = cue, onValueChange = { drag = it },
-                    valueRange = 0f..(track.seconds - 2f).coerceAtLeast(1f), enabled = enabled,
+                    valueRange = low..max(low + 0.001f, high), enabled = enabled && high > low,
                     onValueChangeFinished = { drag?.let(onCue); drag = null },
                     colors = SliderDefaults.colors(thumbColor = ink, activeTrackColor = ink))
             }

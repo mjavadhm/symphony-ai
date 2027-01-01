@@ -4,10 +4,11 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Fixed 6144-point DFT: three interleaved radix-2 transforms, then one radix-3 stage. */
-internal class TonalFft {
-    private val n = 6144
-    private val m = n / 3
+/** Radix-2 FFT, with an optional final radix-3 stage for 6144-point windows. */
+internal class TonalFft(private val n: Int = 6144) {
+    init { require(n == 6144 || n == 1024) }
+    private val parts = if (n == 6144) 3 else 1
+    private val m = n / parts
     private val real = FloatArray(n)
     private val imag = FloatArray(n)
     private val wr = FloatArray(n) { cos(-2 * PI * it / n).toFloat() }
@@ -15,10 +16,10 @@ internal class TonalFft {
     private val reverse = IntArray(m) { Integer.reverse(it) ushr (32 - Integer.numberOfTrailingZeros(m)) }
 
     fun transform(re: FloatArray, im: FloatArray) {
-        for (part in 0..2) {
+        for (part in 0 until parts) {
             val base = part * m
             for (i in 0 until m) {
-                val src = reverse[i] * 3 + part
+                val src = reverse[i] * parts + part
                 real[base + i] = re[src]
                 imag[base + i] = im[src]
             }
@@ -41,6 +42,11 @@ internal class TonalFft {
                 }
                 size *= 2
             }
+        }
+        if (parts == 1) {
+            real.copyInto(re)
+            imag.copyInto(im)
+            return
         }
         for (k in 0 until n) {
             val a = k % m

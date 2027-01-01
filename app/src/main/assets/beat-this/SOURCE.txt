@@ -1,0 +1,6 @@
+Beat This! small0 — CPJKU, MIT (see LICENSE)
+https://github.com/CPJKU/beat_this
+Float32 ONNX export from Riffsheet (opset 17, dynamic time axis)
+https://github.com/Kanebos9/riffsheet/blob/public-main/shell/Resources/models/beat-this/small0.onnx
+Export instructions: https://github.com/Kanebos9/riffsheet/blob/public-main/BUILDING.md
+SHA256 9fa72ac17486ae137ee05ad0ef6a3dba63001c5aa6ada1ecb81c819870d67713

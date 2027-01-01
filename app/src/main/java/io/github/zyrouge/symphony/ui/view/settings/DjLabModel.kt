@@ -25,6 +25,9 @@ internal data class LabState(
     val tracks: List<DjTrack> = emptyList(),
     val busy: String? = null, val error: String? = null,
     val modelInstalled: Boolean = false, val safeMode: Boolean = false,
+    val scoredGains: List<Float> = emptyList(),
+    val stylePicks: List<Suggestion> = emptyList(),
+    val picks: List<Suggestion> = emptyList(),
     val style: MixStyle = MixStyle.DRUMS,
     val radius: Int = -1, val bars: Int = 0, val full: Boolean = false,
     val timeline: DjTimeline? = null, val playing: Boolean = false,
@@ -65,9 +68,9 @@ internal class DjLabModel(private val app: Application) : AndroidViewModel(app) 
         state.update { it.copy(tracks = tracks) }
     }
 
-    private fun launchWork(message: String, resetError: Boolean = true, preview: Boolean = false, task: suspend () -> Unit) {
+    private fun launchWork(message: String, resetError: Boolean = true, preview: Boolean = false, autoplay: Boolean = false, task: suspend () -> Unit) {
         if (state.value.busy != null) return
-        val resume = preview && state.value.playing
+        val resume = autoplay || (preview && state.value.playing)
         pause()
         resumePreview = resume
         position.value = 0f
@@ -108,8 +111,8 @@ internal class DjLabModel(private val app: Application) : AndroidViewModel(app) 
 
     private fun assign(index: Int, slot: Slot?) {
         state.update {
-            if (index == 0) it.copy(a = slot, timeline = null)
-            else it.copy(b = slot, timeline = null)
+            if (index == 0) it.copy(a = slot, timeline = null, stylePicks = emptyList(), picks = emptyList())
+            else it.copy(b = slot, timeline = null, stylePicks = emptyList(), picks = emptyList())
         }
     }
 
@@ -121,7 +124,7 @@ internal class DjLabModel(private val app: Application) : AndroidViewModel(app) 
 
     private fun load(index: Int, track: DjTrack) {
         val deck = library.open(track)
-        val cue = if (index == 0) minOf(90f, track.seconds * 0.62f) else minOf(20f, track.seconds * 0.1f)
+        val cue = if (index == 0) track.exitStart else minOf(20f, track.seconds * 0.1f)
         assign(index, Slot(track.title, deck = deck, cue = cue))
     }
 
@@ -160,7 +163,43 @@ internal class DjLabModel(private val app: Application) : AndroidViewModel(app) 
         val second = b.deck ?: return
         val mix = DjPlanner.plan(first, second, a.cue, b.cue, s.radius, s.bars, mode)
         currentCoroutineContext().ensureActive()
-        state.update { it.copy(style = mode, timeline = DjTimeline(mix, second.track, s.full)) }
+        state.update { it.copy(stylePicks = emptyList(), picks = emptyList(), style = mode, timeline = DjTimeline(mix, second.track, s.full)) }
+    }
+
+    fun smart() = launchWork("Starting Beat This!…", preview = true) { rank(state.value) }
+
+    fun autoSearch() = launchWork("Comparing transition lengths…", preview = true) {
+        rank(state.value.copy(radius = -1, bars = 0))
+    }
+
+    private suspend fun rank(s: LabState) {
+        val a = s.a ?: return
+        val b = s.b ?: return
+        val first = a.deck ?: return
+        val second = b.deck ?: return
+        suspend fun map(deck: Deck, name: String): PhraseMap {
+            state.update { it.copy(busy = "Beat This! · $name") }
+            return PhraseMap(deck, BeatThis.features(app, deck) { percent ->
+                state.update { it.copy(busy = "Beat This! · $name · $percent%") }
+            })
+        }
+        val dj = SmartDj(map(first, "A"), map(second, "B"))
+        state.update { it.copy(busy = "Matching phrases and harmony…") }
+        val ranked = dj.rank(first, second, a.cue, b.cue, s.radius, s.bars, s.gains) { index, total ->
+            state.update { it.copy(busy = "Listening to transitions · $index / $total") }
+        }
+        currentCoroutineContext().ensureActive()
+        val mix = ranked.top.first().mix
+        state.update { s.copy(busy = it.busy, playing = false, error = null, picks = ranked.top,
+            stylePicks = ranked.byStyle, scoredGains = s.gains,
+            style = mix.style, timeline = DjTimeline(mix, second.track, s.full)) }
+    }
+
+    fun audition(pick: Suggestion) = launchWork("Opening preview…", preview = true, autoplay = true) {
+        state.update { s ->
+            val track = s.b?.deck?.track ?: return@update s
+            s.copy(style = pick.mix.style, timeline = DjTimeline(pick.mix, track, s.full))
+        }
     }
 
     fun selectStyle(mode: MixStyle) = launchWork("Matching sections…", preview = true) {
@@ -168,8 +207,22 @@ internal class DjLabModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun adjust(change: (LabState) -> LabState) = launchWork("Matching sections…") {
-        state.update { change(it).copy(timeline = null) }
-        plan()
+        val previous = state.value
+        val changed = change(previous)
+        val slot = changed.a
+        val track = slot?.deck?.track
+        val next = if (slot != null && track != null) changed.copy(
+            a = slot.copy(cue = slot.cue.coerceIn(track.exitStart, track.exitLimit))
+        ) else changed
+        if (previous.picks.isNotEmpty()) {
+            if (previous.full != next.full) {
+                val timeline = DjTimeline(checkNotNull(previous.timeline).plan, checkNotNull(next.b?.deck).track, next.full)
+                state.update { it.copy(full = next.full, timeline = timeline) }
+            } else rank(next)
+        } else {
+            state.value = next.copy(timeline = null)
+            plan()
+        }
     }
 
     fun cue(index: Int, seconds: Float) = adjust {
@@ -181,6 +234,7 @@ internal class DjLabModel(private val app: Application) : AndroidViewModel(app) 
     fun setCpu(value: Boolean) { state.update { it.copy(safeMode = value) } }
 
     fun gain(index: Int, value: Float) {
+        if (state.value.busy != null) return
         state.update { it.copy(gains = it.gains.toMutableList().apply { set(index, value) }) }
     }
 
