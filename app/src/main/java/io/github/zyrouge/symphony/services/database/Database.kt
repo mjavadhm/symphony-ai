@@ -17,5 +17,6 @@ class Database(symphony: Symphony) {
     val mixContexts get() = persistent.mixContexts()
     val mixFeedback get() = persistent.mixFeedback()
     val trackFlow get() = persistent.trackFlow()
+    val djTracks get() = persistent.djTracks()
     val chats get() = persistent.chats()
 }

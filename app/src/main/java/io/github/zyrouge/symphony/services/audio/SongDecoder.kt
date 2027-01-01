@@ -13,7 +13,7 @@ import java.nio.ByteOrder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal suspend fun decodeSong(context: Context, uri: Uri, target: File) {
+internal suspend fun decodeSong(context: Context, uri: Uri, target: File, maxFrames: Long? = null) {
     val extractor = MediaExtractor()
     try {
         extractor.setDataSource(context, uri, null)
@@ -24,10 +24,10 @@ internal suspend fun decodeSong(context: Context, uri: Uri, target: File) {
         val format = extractor.getTrackFormat(index)
         val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
         target.outputStream().buffered(65536).use { stream ->
-            val writer = StereoWriter(stream)
+            val writer = StereoWriter(stream, maxFrames ?: Long.MAX_VALUE)
             if (mime == MediaFormat.MIMETYPE_AUDIO_RAW) {
                 val buffer = ByteBuffer.allocateDirect(1024 * 1024)
-                while (true) {
+                while (!writer.full) {
                     currentCoroutineContext().ensureActive()
                     buffer.clear()
                     val count = extractor.readSampleData(buffer, 0)
@@ -44,7 +44,7 @@ internal suspend fun decodeSong(context: Context, uri: Uri, target: File) {
                     codec.start()
                     val info = MediaCodec.BufferInfo()
                     var exhausted = false
-                    while (true) {
+                    while (!writer.full) {
                         currentCoroutineContext().ensureActive()
                         if (!exhausted) {
                             val input = codec.dequeueInputBuffer(10000)
@@ -83,9 +83,10 @@ internal suspend fun decodeSong(context: Context, uri: Uri, target: File) {
 }
 
 // Keep the resampling phase across decoder packets, including fractional rate ratios.
-private class StereoWriter(private val stream: OutputStream) {
+private class StereoWriter(private val stream: OutputStream, private var remaining: Long) {
+    val full get() = remaining <= 0
     private val bytes = ByteBuffer.allocate(32768).order(ByteOrder.LITTLE_ENDIAN)
-    private var phase = MdxSpectrum.RATE.toLong()
+    private var phase = HtdemucsSpec.RATE.toLong()
     private var left = 0f
     private var right = 0f
 
@@ -104,14 +105,15 @@ private class StereoWriter(private val stream: OutputStream) {
         while (pcm.remaining() >= size * channels) {
             val l = if (size == 4) pcm.float * 32768f else pcm.short.toFloat()
             val r = if (channels == 1) l else if (size == 4) pcm.float * 32768f else pcm.short.toFloat()
-            while (phase <= MdxSpectrum.RATE) {
-                val fraction = phase.toFloat() / MdxSpectrum.RATE
+            while (phase <= HtdemucsSpec.RATE) {
+                val fraction = phase.toFloat() / HtdemucsSpec.RATE
                 bytes.putShort((left + (l - left) * fraction).toPcm())
                 bytes.putShort((right + (r - right) * fraction).toPcm())
                 if (!bytes.hasRemaining()) finish()
+                if (--remaining == 0L) return
                 phase += rate
             }
-            phase -= MdxSpectrum.RATE
+            phase -= HtdemucsSpec.RATE
             left = l
             right = r
         }

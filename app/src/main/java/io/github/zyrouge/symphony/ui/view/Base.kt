@@ -7,6 +7,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.lifecycle.ViewModelProvider
+import io.github.zyrouge.symphony.ui.view.settings.DjLabModel
+import io.github.zyrouge.symphony.ui.view.settings.DjLabView
+import io.github.zyrouge.symphony.ui.view.settings.DjLabRoute
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
 import androidx.navigation.NavGraphBuilder
@@ -26,9 +29,6 @@ import io.github.zyrouge.symphony.ui.view.settings.GrooveSettingsView
 import io.github.zyrouge.symphony.ui.view.settings.GrooveSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.HomePageSettingsView
 import io.github.zyrouge.symphony.ui.view.settings.HomePageSettingsViewRoute
-import io.github.zyrouge.symphony.ui.view.settings.MdxTestModel
-import io.github.zyrouge.symphony.ui.view.settings.MdxTestView
-import io.github.zyrouge.symphony.ui.view.settings.MdxTestViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.MiniPlayerSettingsView
 import io.github.zyrouge.symphony.ui.view.settings.MiniPlayerSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.NowPlayingSettingsView
@@ -131,9 +131,9 @@ fun BaseView(symphony: Symphony, activity: MainActivity) {
                 baseComposable<io.github.zyrouge.symphony.ui.view.settings.LyricsSettingsViewRoute> {
                     io.github.zyrouge.symphony.ui.view.settings.LyricsSettingsView(context, it.toRoute())
                 }
-                baseComposable<MdxTestViewRoute> { entry ->
-                    val model = remember(entry) { ViewModelProvider(entry)[MdxTestModel::class.java] }
-                    MdxTestView(context, model)
+                baseComposable<DjLabRoute> { entry ->
+                    val model = remember(entry) { ViewModelProvider(entry)[DjLabModel::class.java] }
+                    DjLabView(context, model)
                 }
                 baseComposable<SemanticSearchSettingsViewRoute> {
                     SemanticSearchSettingsView(context)

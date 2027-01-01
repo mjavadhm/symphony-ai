@@ -96,6 +96,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Required so Qualcomm QNN HTP libraries (.so) can be dlopen-ed from nativeLibraryDir.
+            useLegacyPackaging = true
+        }
         resources {
             excludes.add("/META-INF/{AL2.0,LGPL2.1}")
         }

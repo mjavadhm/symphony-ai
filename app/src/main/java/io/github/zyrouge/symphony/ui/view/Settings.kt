@@ -57,7 +57,7 @@ import io.github.zyrouge.symphony.ui.view.settings.AppearanceSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.DuplicateSongsSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.GrooveSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.HomePageSettingsViewRoute
-import io.github.zyrouge.symphony.ui.view.settings.MdxTestViewRoute
+import io.github.zyrouge.symphony.ui.view.settings.DjLabRoute
 import io.github.zyrouge.symphony.ui.view.settings.MiniPlayerSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.NowPlayingSettingsViewRoute
 import io.github.zyrouge.symphony.ui.view.settings.PlayerSettingsViewRoute
@@ -249,8 +249,8 @@ fun SettingsView(context: ViewContext, route: SettingsViewRoute) {
                             SettingsGlassDivider()
                             SettingsSimpleTile(
                                 icon = { Icon(Icons.Filled.Waves, null) },
-                                title = { Text("MDX-Net HQ3 Test") },
-                                onClick = { context.navController.navigate(MdxTestViewRoute) },
+                                title = { Text("DJ Lab") },
+                                onClick = { context.navController.navigate(DjLabRoute) },
                             )
                             SettingsGlassDivider()
                             SettingsSimpleTile(

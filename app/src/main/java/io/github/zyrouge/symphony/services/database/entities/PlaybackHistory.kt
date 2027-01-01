@@ -26,4 +26,6 @@ data class PlaybackHistory(
     // v3 — playback source and audio output
     val source: String = "",       // queue / daily_mix / mood_mix / discover_prompt / discover_similar
     val audioOutput: String = "",  // speaker / wired / bluetooth
+    // Mood visit evidence carried by a backup when the original visit is unavailable locally.
+    val restoredMoodSignal: Float? = null,
 )

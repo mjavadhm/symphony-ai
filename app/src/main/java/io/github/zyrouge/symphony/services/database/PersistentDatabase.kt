@@ -1,5 +1,7 @@
 package io.github.zyrouge.symphony.services.database
 
+import io.github.zyrouge.symphony.services.database.entities.DjTrack
+import io.github.zyrouge.symphony.services.database.store.DjTrackStore
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -26,8 +28,8 @@ import io.github.zyrouge.symphony.services.database.entities.ChatMessage
 import io.github.zyrouge.symphony.services.database.store.ChatStore
 
 @Database(
-    entities = [Playlist::class, PlaybackHistory::class, CustomMix::class, MixContext::class, MixFeedback::class, TrackFlow::class, ChatSession::class, ChatMessage::class],
-    version = 9,
+    entities = [Playlist::class, PlaybackHistory::class, CustomMix::class, MixContext::class, MixFeedback::class, TrackFlow::class, ChatSession::class, ChatMessage::class, DjTrack::class],
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(RoomConvertors::class)
@@ -38,6 +40,7 @@ abstract class PersistentDatabase : RoomDatabase() {
     abstract fun mixContexts(): MixContextStore
     abstract fun mixFeedback(): MixFeedbackStore
     abstract fun trackFlow(): TrackFlowStore
+    abstract fun djTracks(): DjTrackStore
     abstract fun chats(): ChatStore
 
     companion object {
@@ -118,13 +121,37 @@ abstract class PersistentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_BACKUP_MOOD_SIGNAL = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playback_history ADD COLUMN restoredMoodSignal REAL")
+            }
+        }
+
+        val MIGRATION_DJ_TRACKS = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS dj_tracks (" +
+                        "id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, frames INTEGER NOT NULL, " +
+                        "bpm REAL NOT NULL, musicalKey TEXT NOT NULL, processedAt INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun create(symphony: Symphony) = Room
             .databaseBuilder(
                 symphony.applicationContext,
                 PersistentDatabase::class.java,
                 "persistent"
             )
-            .addMigrations(MIGRATION_TELEMETRY_V3, MIGRATION_MIXES_V2, MIGRATION_FLOW_V1, MIGRATION_MIX_PROMPTS_V1, MIGRATION_CHAT_V1)
+            .addMigrations(
+                MIGRATION_TELEMETRY_V3,
+                MIGRATION_MIXES_V2,
+                MIGRATION_FLOW_V1,
+                MIGRATION_MIX_PROMPTS_V1,
+                MIGRATION_CHAT_V1,
+                MIGRATION_BACKUP_MOOD_SIGNAL,
+                MIGRATION_DJ_TRACKS,
+            )
             .fallbackToDestructiveMigration()
             .build()
     }
